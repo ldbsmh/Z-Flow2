@@ -74,6 +74,41 @@ class SwipeProgressGateTest {
     }
 
     @Test
+    fun observeReportsZoneChangeAndHeartbeat() {
+        val g = gate()
+        val handler = Any()
+        // 第一次观测：handler 刚绑定，分区从 UNKNOWN 变成 LOW，所以先记 ZONE
+        var obs = g.observe(handler, 0.5f, 1000, heartbeatIntervalMs = 500)
+        assertTrue("首次绑定算 handler 切换", obs.handlerChanged)
+        assertTrue("UNKNOWN → LOW 是分区变化", obs.zoneChanged)
+        assertFalse("分区变化时不记心跳", obs.heartbeatDue)
+
+        obs = g.observe(handler, 0.6f, 1300, heartbeatIntervalMs = 500)
+        assertFalse(obs.handlerChanged)
+        assertFalse("同分区不记 ZONE", obs.zoneChanged)
+        assertFalse("心跳间隔未到（从分区变化那一刻起算 500ms）", obs.heartbeatDue)
+
+        obs = g.observe(handler, 0.7f, 1600, heartbeatIntervalMs = 500)
+        assertFalse(obs.zoneChanged)
+        assertTrue("满 500ms 记心跳", obs.heartbeatDue)
+
+        obs = g.observe(handler, 3.5f, 1700, heartbeatIntervalMs = 500)
+        assertTrue(obs.zoneChanged)
+        assertEquals(SwipeProgressZone.HIGH, obs.zone)
+    }
+
+    @Test
+    fun observeResetsZoneWhenHandlerSwitches() {
+        val g = gate()
+        val a = Any()
+        val b = Any()
+        g.observe(a, 3.5f, 1000, 500)
+        val obs = g.observe(b, 3.5f, 1100, 500)
+        assertTrue("切换 handler", obs.handlerChanged)
+        assertTrue("切换后分区重置为 UNKNOWN 再变 HIGH", obs.zoneChanged)
+    }
+
+    @Test
     fun resetForgetsHandlerHistory() {
         val g = gate()
         val handler = Any()

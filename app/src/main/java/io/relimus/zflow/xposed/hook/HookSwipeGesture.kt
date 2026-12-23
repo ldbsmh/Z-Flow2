@@ -1029,19 +1029,24 @@ object HookSwipeGesture {
 
         updateCallbackCount += 1L
 
-        // 切换 Handler 时重置 zone 状态
-        if (lastProgressZoneHandler !== handler) {
+        val now =
+            SystemClock.uptimeMillis()
+
+        val observation = progressGate.observe(
+            handler = handler,
+            progress = progress,
+            now = now,
+            heartbeatIntervalMs = UPDATE_HEARTBEAT_INTERVAL_MS,
+        )
+
+        if (observation.handlerChanged) {
             lastProgressZoneHandler = handler
             lastProgressZone = ProgressZone.UNKNOWN
         }
 
-        val now =
-            SystemClock.uptimeMillis()
+        val zone = observation.zone
 
-        val zone =
-            progressZone(progress)
-
-        if (zone != lastProgressZone) {
+        if (observation.zoneChanged) {
             debugLog(
                 "PROGRESS_ZONE " +
                     "$lastProgressZone->$zone " +
@@ -1052,10 +1057,8 @@ object HookSwipeGesture {
             )
 
             lastProgressZone = zone
-        } else if (
-            now - lastUpdateHeartbeatTime >=
-            UPDATE_HEARTBEAT_INTERVAL_MS
-        ) {
+            lastUpdateHeartbeatTime = now
+        } else if (observation.heartbeatDue) {
             lastUpdateHeartbeatTime = now
 
             debugLog(

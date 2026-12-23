@@ -42,6 +42,40 @@ class SwipeProgressGate(
         return !duplicate
     }
 
+    /**
+     * 一次 update 的观测结果：handler 切换时重置分区并记一条 `PROGRESS_ZONE`；
+     * 分区变化记一条 `PROGRESS_ZONE`，否则按心跳间隔记 `UPDATE_HEARTBEAT`。
+     */
+    data class Observation(
+        val zone: SwipeProgressZone,
+        val handlerChanged: Boolean,
+        val zoneChanged: Boolean,
+        val heartbeatDue: Boolean,
+    )
+
+    private var lastZone: SwipeProgressZone = SwipeProgressZone.UNKNOWN
+    private var lastZoneHandler: Any? = null
+    private var lastHeartbeatAt: Long = 0L
+
+    @Synchronized
+    fun observe(handler: Any, progress: Float, now: Long, heartbeatIntervalMs: Long): Observation {
+        val zone = zone(progress)
+        val handlerChanged = lastZoneHandler !== handler
+        if (handlerChanged) {
+            lastZoneHandler = handler
+            lastZone = SwipeProgressZone.UNKNOWN
+        }
+        val changed = zone != lastZone
+        if (changed) {
+            lastZone = zone
+            // 分区变化本身已经记过日志：心跳从这一刻重新计时（与 hook 原实现一致）。
+            lastHeartbeatAt = now
+        }
+        val heartbeat = !changed && now - lastHeartbeatAt >= heartbeatIntervalMs
+        if (heartbeat) lastHeartbeatAt = now
+        return Observation(zone, handlerChanged, changed, heartbeat)
+    }
+
     /** 手势重新开始时清掉该 handler 的记录。 */
     @Synchronized
     fun reset(handler: Any) {
