@@ -271,6 +271,7 @@ final class WindowEngine {
         Object orientationActivity;int orientationRequest;
         boolean orientationBaseline;
         boolean backRequested,backComplete,returning;
+        boolean restorePrepared;int restoreWaitTicks;
         boolean entering,entryStarted,entryFade,coverFollowing;
         Intent entryControl;
         Configuration originalConfig;
@@ -3118,6 +3119,30 @@ final class WindowEngine {
         history.removed(s.taskId);history.clearFullscreen(s.taskId);saveHistory();notifyRecents();
         log.accept("RECOVERY_STALE_RELEASED task="+s.taskId+" reason="+reason);return true;
     }
+    /** 把任务恢复成小窗之前的窗口模式 / 边界 / 请求配置（幂等；恢复流程在退后台前后各调一次）。 */
+    private void applyRestoredConfig(Session s,Object task,boolean surfaceAttached)throws Exception{
+        if(s.restoreTranslucent)a.call(task,"setForceTranslucent",new Class<?>[]{boolean.class},s.forceTranslucent);
+        if(surfaceAttached)a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},s.alwaysOnTop);
+        if(surfaceAttached){
+            a.call(task,"setWindowingMode",new Class<?>[]{int.class},s.mode);
+            a.call(task,"setBounds",new Class<?>[]{Rect.class},new Rect(s.bounds));
+        }
+        Configuration restored=new Configuration(s.originalConfig!=null?s.originalConfig:a.config(task,true));
+        a.call(a.field(restored,"windowConfiguration"),"setAlwaysOnTop",new Class<?>[]{int.class},s.topState);
+        a.call(task,"onRequestedOverrideConfigurationChanged",new Class<?>[]{Configuration.class},restored);
+        restoreFloatingCompat(task);
+    }
+    /** 应用是否已经按全屏配置重排并上报（判定条件与 historyTick 的快照就绪检查一致）。 */
+    private boolean reportedFullscreen(Object task)throws Exception{
+        Object win=a.call(task,"getTopVisibleAppMainWindow");
+        if(win==null)return false;
+        Configuration reported=(Configuration)a.call(a.field(win,"mLastReportedConfiguration"),"getMergedConfiguration");
+        Object wc=a.field(reported,"windowConfiguration");
+        Rect expected=(Rect)a.call(task,"getBounds"),frame=(Rect)a.call(win,"getFrame");
+        if(a.integer(wc,"getWindowingMode")!=1||frame.isEmpty()||!expected.contains(frame))return false;
+        Rect actual=(Rect)a.call(wc,"getBounds");
+        return !actual.isEmpty();
+    }
     private boolean restoreTask(Session s,boolean foreground)throws Exception{
         boolean stateReady=recoveryStateReady(s);
         Object task=find(s.taskId);boolean attached=task!=null;
@@ -3147,6 +3172,25 @@ final class WindowEngine {
                 a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},false);
                 a.call(task,"setFocusable",new Class<?>[]{boolean.class},true);
                 a.call(a.field(task,"mTransitionController"),"setNoAnimation",new Class<?>[]{a.wc},task);
+                /*
+                 * 先把任务恢复成原本的全屏配置，再让它退到后台。
+                 *
+                 * 顺序很重要：任务退到后台的那一刻系统会拍最近任务快照。如果此时它还是
+                 * freeform 的逻辑画布（例如 1440x2560），快照就是小窗比例；之后任务虽被
+                 * 恢复成全屏，但它已在后台、应用不会重绘，那张错比例的快照就一直留着
+                 * （最近任务卡片里应用画面只占上半截，下面一片空白）。
+                 */
+                if(!s.restorePrepared){
+                    applyRestoredConfig(s,task,surfaceAttached);
+                    s.restorePrepared=true;
+                    s.restoreWaitTicks=0;
+                    return false;
+                }
+                // 等应用按全屏配置重排并上报；最多等 800ms，超时按原流程继续。
+                if(!reportedFullscreen(task)&&s.restoreWaitTicks<8){
+                    s.restoreWaitTicks++;
+                    return false;
+                }
                 // moveTaskToBack may invoke its inner callback synchronously or queue it.
                 // Register the request before either path can enter the transition hooks.
                 s.backRequested=true;s.backComplete=false;
@@ -3170,16 +3214,7 @@ final class WindowEngine {
                 a.call(task,"setFocusable",new Class<?>[]{boolean.class},true);
                 if(foreground)a.call(task,"moveToFront",new Class<?>[]{String.class},"NativeComplements-fullscreen-endpoint");
             }
-            if(s.restoreTranslucent)a.call(task,"setForceTranslucent",new Class<?>[]{boolean.class},s.forceTranslucent);
-            if(surfaceAttached)a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},s.alwaysOnTop);
-            if(surfaceAttached){
-                a.call(task,"setWindowingMode",new Class<?>[]{int.class},s.mode);
-                a.call(task,"setBounds",new Class<?>[]{Rect.class},new Rect(s.bounds));
-            }
-            Configuration restored=new Configuration(s.originalConfig!=null?s.originalConfig:a.config(task,true));
-            a.call(a.field(restored,"windowConfiguration"),"setAlwaysOnTop",new Class<?>[]{int.class},s.topState);
-            a.call(task,"onRequestedOverrideConfigurationChanged",new Class<?>[]{Configuration.class},restored);
-            restoreFloatingCompat(task);
+            applyRestoredConfig(s,task,surfaceAttached);
             Object requested=a.windowConfig(task,true);
             if(a.integer(requested,"getWindowingMode")!=s.mode||!s.bounds.equals(a.call(requested,"getBounds"))
                 ||(Integer)a.field(requested,"mAlwaysOnTop")!=s.topState)throw new IllegalStateException("原请求配置尚未恢复");
