@@ -59,6 +59,27 @@ public class HintStateTest {
     }
 
     @Test
+    public void resetDismissedKeepsMode() {
+        HintState state = new HintState();
+        state.showing("LANDSCAPE");
+        state.markDismissed();
+        state.resetsDismissed();
+        assertFalse(state.dismissed());
+        assertEquals("LANDSCAPE", state.displayMode());
+    }
+
+    @Test
+    public void notShowingLeavesDismissingAlone() {
+        HintState state = new HintState();
+        state.showing("PORTRAIT");
+        state.notShowing();
+        assertTrue(state.phase() == HintState.Phase.IDLE);
+        state.dismissing();
+        state.notShowing();
+        assertTrue("退场阶段不被 notShowing 改动", state.isDismissing());
+    }
+
+    @Test
     public void modeIgnoresNull() {
         HintState state = new HintState();
         state.showing("PORTRAIT");

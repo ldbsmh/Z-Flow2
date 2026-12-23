@@ -44,6 +44,16 @@ public final class HintState {
         dismissed = true;
     }
 
+    /** 手势重置 / 进度回到低区：清掉「已忽略」，但不改变展示形态。 */
+    public void resetsDismissed() {
+        dismissed = false;
+    }
+
+    /** 置为「不在展示」：只改展示阶段，不进入退场（退场由 dismissing() 显式表示）。 */
+    public void notShowing() {
+        if (phase == Phase.SHOWING) phase = Phase.IDLE;
+    }
+
     /** 手势重新开始：清掉「已忽略」与展示形态。 */
     public void arm(String mode) {
         dismissed = false;

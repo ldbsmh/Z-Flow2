@@ -140,8 +140,17 @@ object HookSwipeGesture {
     private var hintView: View? = null
     private var dismissingHintView: View? = null
 
-    @Volatile
-    private var hintDismissed = false
+    /** 提示框的展示状态规则在 zflow-core 的 HintState（可 JVM 测试）；下面三个字段是它的视图。 */
+    private val hintState = io.relimus.zflow.core.HintState()
+
+    private var hintDismissed: Boolean
+        get() = hintState.dismissed()
+        set(value) {
+            if (value) hintState.markDismissed()
+            // 「已忽略」只能由 markDismissed 置 true；置 false 的调用点都在手势 / 进度重置里，
+            // 走 armState 的语义（清掉忽略标记，不动形态）。
+            else hintState.resetsDismissed()
+        }
 
     @Volatile
     private var gestureArmed = true
@@ -149,8 +158,12 @@ object HookSwipeGesture {
     @Volatile
     private var releaseInDropTarget = false
 
-    @Volatile
-    private var dropTargetShowing = false
+    private var dropTargetShowing: Boolean
+        get() = hintState.isShowing()
+        set(value) {
+            // 只表示「正在展示」；置 false 不代表进入退场，退场由 removeHint 显式改成 dismissing。
+            if (value) hintState.showing(hintState.displayMode()) else hintState.notShowing()
+        }
 
     private val mainHandler =
         Handler(Looper.getMainLooper())
@@ -176,9 +189,11 @@ object HookSwipeGesture {
         LANDSCAPE
     }
 
-    @Volatile
-    private var gestureDisplayMode =
-        GestureDisplayMode.NONE
+    private var gestureDisplayMode: GestureDisplayMode
+        get() = GestureDisplayMode.valueOf(hintState.displayMode())
+        set(value) {
+            hintState.mode(value.name)
+        }
 
     private var gestureGeneration = 0L
     private var activeGestureHandler: Any? = null
@@ -1768,6 +1783,7 @@ object HookSwipeGesture {
 
         hintView = null
         dropTargetShowing = false
+        hintState.dismissing()
 
         if (view == null) {
             if (immediate) {
@@ -1781,6 +1797,7 @@ object HookSwipeGesture {
                 dismissingHintView = null
             }
 
+            if (dismissingHintView == null) hintState.idle()
             return
         }
 
@@ -1799,6 +1816,7 @@ object HookSwipeGesture {
                 dismissingHintView = null
             }
 
+            hintState.idle()
             return
         }
 
@@ -1831,6 +1849,8 @@ object HookSwipeGesture {
                 ) {
                     dismissingHintView = null
                 }
+
+                hintState.idle()
             }
             .start()
     }
