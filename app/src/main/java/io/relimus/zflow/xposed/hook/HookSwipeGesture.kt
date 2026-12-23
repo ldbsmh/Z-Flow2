@@ -190,12 +190,6 @@ object HookSwipeGesture {
     private val registeredHandlerGenerations =
         WeakHashMap<Any, Long>()
 
-    private val lastUpdateTimes =
-        WeakHashMap<Any, Long>()
-
-    private val lastUpdateProgressBits =
-        WeakHashMap<Any, Int>()
-
     private val hookedClassNames =
         Collections.synchronizedSet(
             HashSet<String>()
@@ -226,12 +220,14 @@ object HookSwipeGesture {
         put(key, value)
     }
 
-    private enum class ProgressZone {
-        UNKNOWN,
-        LOW,
-        MIDDLE,
-        HIGH
-    }
+    private typealias ProgressZone = io.relimus.zflow.gesture.SwipeProgressZone
+
+    /** 进度分区与更新去重的规则在 gesture-core 的 SwipeProgressGate（可 JVM 测试）。 */
+    private val progressGate = io.relimus.zflow.gesture.SwipeProgressGate(
+        hideThreshold = PROGRESS_HIDE_THRESHOLD,
+        showThreshold = PROGRESS_SHOW_THRESHOLD,
+        updateDeduplicationMs = UPDATE_DEDUPLICATION_MS,
+    )
 
     private var lastProgressZone =
         ProgressZone.UNKNOWN
@@ -468,21 +464,7 @@ object HookSwipeGesture {
 
     private fun progressZone(
         progress: Float
-    ): ProgressZone {
-        return when {
-            !progress.isFinite() ->
-                ProgressZone.UNKNOWN
-
-            progress < PROGRESS_HIDE_THRESHOLD ->
-                ProgressZone.LOW
-
-            progress < PROGRESS_SHOW_THRESHOLD ->
-                ProgressZone.MIDDLE
-
-            else ->
-                ProgressZone.HIGH
-        }
-    }
+    ): ProgressZone = progressGate.zone(progress)
 
     private fun stateSnapshot(): String {
         val activeView = hintView
@@ -996,6 +978,7 @@ object HookSwipeGesture {
         lastProgressZone =
             ProgressZone.UNKNOWN
         lastProgressZoneHandler = handler  // 重置关联
+        progressGate.reset(handler)
 
         removeHint(
             immediate = true,
@@ -1030,29 +1013,7 @@ object HookSwipeGesture {
         val now =
             SystemClock.uptimeMillis()
 
-        val progressBits =
-            progress.toRawBits()
-
-        return synchronized(lastUpdateTimes) {
-            val lastTime =
-                lastUpdateTimes[handler] ?: 0L
-
-            val lastBits =
-                lastUpdateProgressBits[handler]
-
-            val duplicate =
-                lastBits == progressBits &&
-                    now - lastTime <=
-                    UPDATE_DEDUPLICATION_MS
-
-            if (!duplicate) {
-                lastUpdateTimes[handler] = now
-                lastUpdateProgressBits[handler] =
-                    progressBits
-            }
-
-            !duplicate
-        }
+        return progressGate.shouldProcess(handler, progress, now)
     }
 
     private fun handleUpdateSysUiFlags(
