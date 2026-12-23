@@ -161,6 +161,15 @@ object HookSwipeGesture {
     @Volatile
     private var lastMiniLaunchAt = 0L
 
+    /**
+     * 三层去重规则（初始化窗口 / 提交标记消费 / 启动时间闸）在 gesture-core 的
+     * SwipeLaunchGate 里；这里只保留它的实例与 Android 侧的调度（Handler / Runnable）。
+     */
+    private val launchGate = io.relimus.zflow.gesture.SwipeLaunchGate(
+        initWindowMs = INIT_DEDUPLICATION_MS,
+        launchWindowMs = MINI_LAUNCH_DEBOUNCE_MS,
+    )
+
     private enum class GestureDisplayMode {
         NONE,
         PORTRAIT,
@@ -179,9 +188,6 @@ object HookSwipeGesture {
      * WeakHashMap 不会长期持有已经废弃的 Handler。
      */
     private val registeredHandlerGenerations =
-        WeakHashMap<Any, Long>()
-
-    private val lastInitTimes =
         WeakHashMap<Any, Long>()
 
     private val lastUpdateTimes =
@@ -835,19 +841,8 @@ object HookSwipeGesture {
             SystemClock.uptimeMillis()
 
         val shouldInitialize =
-            synchronized(lastInitTimes) {
-                val lastTime =
-                    lastInitTimes[handler] ?: 0L
-
-                if (
-                    now - lastTime <
-                    INIT_DEDUPLICATION_MS
-                ) {
-                    false
-                } else {
-                    lastInitTimes[handler] = now
-                    true
-                }
+            synchronized(launchGate) {
+                launchGate.allowInit(handler, now)
             }
 
         if (!shouldInitialize) {
@@ -1337,13 +1332,12 @@ object HookSwipeGesture {
         // runOnceAtState 的回调在同一个手势里可能被触发两次，如果只在函数出口
         // 或 finally 里清理，第二次进来仍会读到 true 再发一次广播 —— 用户看到的就是
         // “一次上滑弹出两个小窗”。
-        val commitByHint =
-            hintCommittedThisGesture &&
-                dropTargetShowing
-
-        val shouldLaunch =
-            commitByHint ||
-                releaseInDropTarget
+        val shouldLaunch = io.relimus.zflow.gesture.SwipeLaunchGate.shouldLaunch(
+            hintCommitted = hintCommittedThisGesture,
+            dropTargetShowing = dropTargetShowing,
+            releaseInDropTarget = releaseInDropTarget,
+        )
+        val commitByHint = hintCommittedThisGesture && dropTargetShowing
 
         hintCommittedThisGesture = false
         releaseInDropTarget = false
@@ -3278,13 +3272,12 @@ object HookSwipeGesture {
          * 本次直接丢弃（并清掉待发的回调，避免它延迟到窗口外再补一枪）。
          */
         val now = SystemClock.uptimeMillis()
-        val last = lastMiniLaunchAt
-        if (last != 0L && now - last < MINI_LAUNCH_DEBOUNCE_MS) {
+        if (!launchGate.allowLaunch(now)) {
             pendingMiniLaunch?.let { mainHandler.removeCallbacks(it) }
             pendingMiniLaunch = null
             XLog.w(
                 "[ZFlowSwipe] duplicate mini launch suppressed " +
-                    "(${now - last}ms < ${MINI_LAUNCH_DEBOUNCE_MS}ms) " +
+                    "(${now - lastMiniLaunchAt}ms < ${MINI_LAUNCH_DEBOUNCE_MS}ms) " +
                     "component=$topComponent taskId=$taskId"
             )
             return

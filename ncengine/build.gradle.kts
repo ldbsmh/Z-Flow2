@@ -47,4 +47,6 @@ dependencies {
     implementation(project(":contracts"))
     // 小窗静音的需求/状态判定（audio-core，可 JVM 测试）
     implementation(project(":audio-core"))
+    // 诊断会话的边界与白名单（diagnostics-core，可 JVM 测试）
+    implementation(project(":diagnostics-core"))
 }
