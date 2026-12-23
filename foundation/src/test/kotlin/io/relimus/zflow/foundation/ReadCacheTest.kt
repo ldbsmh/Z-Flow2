@@ -90,6 +90,81 @@ class ReadCacheTest {
         assertEquals(false, cache.get("flag", 12))
     }
 
+    @Test(timeout = 5_000)
+    fun concurrentSameKeyMissDoesNotBlockOrIssueASecondRead() {
+        val cache = ReadCache<Boolean>(3_000)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val first = worker.submit<Boolean?> {
+                cache.getOrLoad("flag", 0) {
+                    entered.countDown()
+                    check(release.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                    true
+                }
+            }
+            assertTrue(entered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertNull(cache.getOrLoad("flag", 1) { error("duplicate Provider query") })
+            assertEquals(false, cache.getOrLoad("other", 1) { false })
+            release.countDown()
+            assertEquals(true, first.get(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(true, cache.getOrLoad("flag", 2) { error("cache hit expected") })
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test(timeout = 5_000)
+    fun oldCompletionCannotReleaseTheNewGenerationsInFlightRead() {
+        val cache = ReadCache<Boolean>(3_000)
+        val oldEntered = java.util.concurrent.CountDownLatch(1)
+        val newEntered = java.util.concurrent.CountDownLatch(1)
+        val releaseOld = java.util.concurrent.CountDownLatch(1)
+        val releaseNew = java.util.concurrent.CountDownLatch(1)
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            val old = workers.submit<Boolean?> {
+                cache.getOrLoad("flag", 0) {
+                    oldEntered.countDown()
+                    check(releaseOld.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                    true
+                }
+            }
+            assertTrue(oldEntered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            cache.clear()
+            val current = workers.submit<Boolean?> {
+                cache.getOrLoad("flag", 1) {
+                    newEntered.countDown()
+                    check(releaseNew.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                    false
+                }
+            }
+            assertTrue(newEntered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            releaseOld.countDown()
+            assertNull(old.get(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertNull(cache.getOrLoad("flag", 2) { error("new read must still own this key") })
+            releaseNew.countDown()
+            assertEquals(false, current.get(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(false, cache.get("flag", 3))
+        } finally {
+            releaseOld.countDown()
+            releaseNew.countDown()
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun recursiveSameKeyReadIsUnknownAndFailureReleasesItsSlot() {
+        val cache = ReadCache<Boolean>(3_000)
+        assertNull(cache.getOrLoad("flag", 0) {
+            assertNull(cache.getOrLoad("flag", 0) { error("recursive read") })
+            null
+        })
+        assertEquals(true, cache.getOrLoad("flag", 1) { true })
+    }
+
     @Test
     fun readExceptionLeavesNoEntryAndDoesNotBlockRecovery() {
         val cache = ReadCache<Boolean>(ttlMillis = 250)

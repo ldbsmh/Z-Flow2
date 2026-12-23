@@ -23,6 +23,8 @@ AIDL / 只服务于它的 system_server Hook），下表左列只作历史对照
 
 `WindowEngine.Session` 的任务原状、Android 呈现资源与原生守卫分组保存。生命周期值只由 `WindowSessionState.next(Event)` 计算，经 `Session.advance` 单入口发布；动画代次与恢复规则在 JVM 测试。Task/Surface/锁/回执等仍在适配层。关闭顺序保持用户已验收的版本：先完成退后台，再恢复全屏；精确关闭目标过滤不影响原生 finish。
 
+设置缓存通过 `ReadCache` 合并同 key 的在途读取。Provider 查询在锁外执行；重复 miss 暂时返回未知，沿用调用方的原生回退，不等待其他线程。配置失效会撤销旧读取的发布资格，失败不缓存，TTL 仍为 250ms / 3s。
+
 Launcher 类/方法查找和可撤销安装由 `LauncherSwipeTargets` / `LauncherSwipeAdapter` 承担；`runOnceAtState` 仍同步注册，`SwipeCallbackGate` 阻止旧代回调推进新手势。`HookRegistry` 也登记通知四处 DSL Hook；既有通知视图上的监听由视图生命周期持有，reset 不重建这些视图。
 
 静音需求以明确功能所有者幂等保存，播放器以接口 ID、UID、IPlayer Binder 身份关联。只终止模块独立 shaper，不恢复猜测的全局/应用原始音量；单向 IPC 成功只表示提交。诊断录制规则和一致快照进入 `diagnostics-core`，队列仍限 64、每批 32，持续失败退避封顶 30 秒。

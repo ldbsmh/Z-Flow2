@@ -2,7 +2,7 @@ name: Verify security and lifecycle fixes
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'refactor/**']
   pull_request:
     branches: [main]
   workflow_dispatch:

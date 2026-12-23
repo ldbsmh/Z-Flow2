@@ -56,6 +56,7 @@ CI 用 `SIGNING_*` 环境变量注入。两种都没配时只产出未签名 APK
 
 | 文档 | 内容 |
 |---|---|
+| [docs/refactor-status.md](docs/refactor-status.md) | 最终修复、测试结果与验收边界 |
 | [docs/nc-window-engine.md](docs/nc-window-engine.md) | 引擎实现细节：Binder 协议、贴边、迷你窗、设置镜像 |
 | [docs/nc-integration-status.md](docs/nc-integration-status.md) | 哪些功能接进了引擎、哪些没有、为什么 |
 | [docs/radial-gesture.md](docs/radial-gesture.md) | 底角轮盘的手势判定与布局 |
