@@ -163,11 +163,9 @@ object HookSwipeGesture {
     private val mainHandler =
         Handler(Looper.getMainLooper())
 
-    private var pendingMiniLaunch: Runnable? = null
 
-    /** 上次真正排入小窗启动的时间（uptimeMillis）；用于同手势重复提交的防抖。 */
-    @Volatile
-    private var lastMiniLaunchAt = 0L
+
+
 
     /**
      * 三层去重规则（初始化窗口 / 提交标记消费 / 启动时间闸）在 gesture-core 的
@@ -176,6 +174,14 @@ object HookSwipeGesture {
     private val launchGate = io.relimus.zflow.gesture.SwipeLaunchGate(
         initWindowMs = INIT_DEDUPLICATION_MS,
         launchWindowMs = MINI_LAUNCH_DEBOUNCE_MS,
+    )
+
+    /** 小窗启动广播的调度（Handler / Runnable）在 MiniLaunchScheduler。 */
+    private val miniLaunchScheduler = MiniLaunchScheduler(
+        mainHandler = mainHandler,
+        launchGate = launchGate,
+        miniLog = ::miniLog,
+        reportUnavailable = ::reportUnavailable,
     )
 
     // 展示形态枚举定义在 HintPresenter；hook 内直接用 HintPresenter.GestureDisplayMode。
@@ -535,7 +541,7 @@ object HookSwipeGesture {
             append('}')
 
             append(" pendingLaunch=")
-            append(pendingMiniLaunch != null)
+            append(miniLaunchScheduler.hasPending)
         }
     }
 
@@ -1424,7 +1430,7 @@ object HookSwipeGesture {
             homeTarget
         )
 
-        scheduleMiniLaunch(
+        miniLaunchScheduler.schedule(
             context = context,
             topComponent = topComponent,
             userId = userId,
@@ -2452,90 +2458,7 @@ object HookSwipeGesture {
         null
     }
 
-    private fun scheduleMiniLaunch(
-        context: Context,
-        topComponent: ComponentName,
-        userId: Int,
-        taskId: Int
-    ) {
-        /*
-         * 同一个手势的重复提交闸门。
-         *
-         * 为什么不能只靠 handleGestureEnd 里的标记：Launcher3 的
-         * runOnceAtState(STATE_END_TARGET_SET) 回调在同一次上滑中会被
-         * onSwipeUpAnimationComplete 与状态机各触发一次，两次之间
-         * beginGesture 可能已经把 hintCommittedThisGesture 重新置为 true，
-         * 于是“消费式读取”也拦不住第二次。
-         *
-         * 这里用与 taskId 无关的时间窗口做最后一道闸：上一个窗口内已经排过启动，
-         * 本次直接丢弃（并清掉待发的回调，避免它延迟到窗口外再补一枪）。
-         */
-        val now = SystemClock.uptimeMillis()
-        if (!launchGate.allowLaunch(now)) {
-            pendingMiniLaunch?.let { mainHandler.removeCallbacks(it) }
-            pendingMiniLaunch = null
-            XLog.w(
-                "[ZFlowSwipe] duplicate mini launch suppressed " +
-                    "(${now - lastMiniLaunchAt}ms < ${MINI_LAUNCH_DEBOUNCE_MS}ms) " +
-                    "component=$topComponent taskId=$taskId"
-            )
-            return
-        }
-        lastMiniLaunchAt = now
 
-        miniLog(
-            "schedule launch component=$topComponent taskId=$taskId userId=$userId " +
-                "delay=${MINI_LAUNCH_DELAY_MS}ms"
-        )
-
-        pendingMiniLaunch?.let {
-            mainHandler.removeCallbacks(it)
-        }
-
-        pendingMiniLaunch =
-            Runnable {
-                try {
-                    // 统一出口构造广播：必须带 StartFreeformReceiver.EXTRA_SENDER，
-                    // 否则接收端会按“伪造请求”丢弃。
-                    val intent = StartFreeformReceiver.newIntent(
-                        context = context,
-                        packageName = topComponent.packageName,
-                        activityName = topComponent.className,
-                        userId = userId,
-                        miniMode = true,
-                        taskId = taskId,
-                        source = StartFreeformReceiver.SOURCE_RECENT_SWIPE
-                    )
-
-                    context.sendBroadcast(intent)
-
-                    miniLog(
-                        "broadcast sent pkg=${topComponent.packageName} " +
-                            "taskId=$taskId userId=$userId"
-                    )
-
-                    XLog.d(
-                        "[ZFlowSwipe] broadcast sent component=$topComponent userId=$userId taskId=$taskId"
-                    )
-                } catch (
-                    throwable: Throwable
-                ) {
-                    reportUnavailable(
-                        operation =
-                            "sendMiniWindowBroadcast",
-                        throwable =
-                            throwable
-                    )
-                } finally {
-                    pendingMiniLaunch = null
-                }
-            }.also {
-                mainHandler.postDelayed(
-                    it,
-                    MINI_LAUNCH_DELAY_MS
-                )
-            }
-    }
 
 
 
