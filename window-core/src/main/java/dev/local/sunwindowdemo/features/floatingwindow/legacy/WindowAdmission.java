@@ -24,7 +24,15 @@ public final class WindowAdmission {
     public static Rejection capability(boolean multiWindow,boolean freeform){return multiWindow&&freeform?null:Rejection.CAPABILITY;}
     public record Hierarchy(boolean root,boolean leaf,boolean attached,boolean displayAreaParent) {}
     public static Rejection hierarchy(Hierarchy f){return f.root&&f.leaf&&f.attached&&f.displayAreaParent?null:Rejection.HIERARCHY;}
-    public static Rejection displayUser(boolean displayPresent,int displayId,int userId){return displayPresent&&displayId==0&&userId==0?null:Rejection.DISPLAY_USER;}
+    /** 主用户、内置屏：保持上游语义（userId 必须为 0）。 */
+    public static Rejection displayUser(boolean displayPresent,int displayId,int userId){return displayUser(displayPresent,displayId,userId,0);}
+    /**
+     * 多用户：只要任务用户与请求的目标用户一致，并且在内置屏上即可。
+     * 工作资料 / 分身任务的 mUserId 是 10、999 等，不能按主用户拒掉。
+     */
+    public static Rejection displayUser(boolean displayPresent,int displayId,int userId,int expectedUser){
+        return displayPresent&&displayId==0&&userId==expectedUser?null:Rejection.DISPLAY_USER;
+    }
     public static Rejection activityType(int type){return type==1?null:Rejection.ACTIVITY_TYPE;}
     public static Rejection busy(boolean busy){return busy?Rejection.WAIT:null;}
     public record Resize(boolean freeformInArea,boolean validMode,boolean boundsOverride,boolean modeOverride) {}

@@ -93,7 +93,8 @@ public final class Engine implements WindowBackend {
     private OpenResult openApp(Context context, LaunchRequest request) {
         if (context == null) return OpenResult.UNAVAILABLE;
         try {
-            Wire.openApp(context, request.getPackageName(), request.getTaskId(), true, request.isMini());
+            Wire.openApp(context, request.getPackageName(), request.getTaskId(), true, request.isMini(),
+                request.getUserId());
             return OpenResult.SUBMITTED;
         } catch (RuntimeException error) {
             // 广播尚未发出即失败：确认未派发，调用方允许走原生路径。

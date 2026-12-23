@@ -430,6 +430,7 @@ final class WindowEngine {
             if(i.getBooleanExtra("mini",false))android.util.Log.i("SunWindowDemo5",
                 "OPEN_MINI task="+i.getIntExtra("taskId",-1)+" pkg="+pkg);
             Bundle extras = i.getExtras();
+            final int targetUser=i.getIntExtra("userId",0);
             // Z-Flow 的「最多同时小窗数量」随请求下发（1~5）。引擎不读对方 SP，
             IBinder lease = uiLease;
             if (lease == null || !lease.isBinderAlive()) throw new IllegalStateException("控制进程已退出");
@@ -446,7 +447,7 @@ final class WindowEngine {
                     if(i.getBooleanExtra("mini",false))queueMini(retained);
                     completeOpen(i,true);return;
                 }
-                try{s = snapshot(requestTask, pkg, token,i.getBooleanExtra("allowInheritedFreeform",false));}
+                try{s = snapshot(requestTask, pkg, token,i.getBooleanExtra("allowInheritedFreeform",false),targetUser);}
                 catch(EntryNotReady pending){if(waitStart(i))return;throw pending;}
                 if(i.hasExtra("entryBegan"))log.accept("ENTRY_READY task="+s.taskId+" waitedMs="+(SystemClock.elapsedRealtime()-i.getLongExtra("entryBegan",0)));
                 if(i.getBooleanExtra("morphEntry",false)){
@@ -462,7 +463,7 @@ final class WindowEngine {
                 synchronized (lock) {
                     if (find(s.taskId) != s.task || !identity(s.task, s) || !lease.isBinderAlive())
                         throw new IllegalStateException("准备期间任务或控制进程已改变");
-                    validate(s.task);
+                    validate(s.task,targetUser);
                     a.call(atm,"deferWindowLayout");
                     try {
                         /*
@@ -529,6 +530,11 @@ final class WindowEngine {
         } catch (Throwable e) { completeOpen(i,false);note("BLOCKED：" + FrameworkAccess.reason(e) + "\n" + capabilities()); }
     }
 
+    /** 启动回退：按目标用户解析并启动（主用户仍走原来的 getLaunchIntentForPackage）。 */
+    private void startLaunchIntent(String pkg,int targetUser,ActivityOptions options)throws Exception {
+        UserLaunch.start(context,pkg,targetUser,options);
+    }
+
     private void open(Intent request,int attempt) {
         String pkg=request.getStringExtra("package");
         final long generation=request.getLongExtra("generation",-1);
@@ -545,10 +551,11 @@ final class WindowEngine {
             if(shortcut&&(shortcutLaunch==null||!shortcutLaunch.isActivity()||!android.os.Process.myUserHandle().equals(request.getParcelableExtra("shortcutUser",UserHandle.class))))
                 throw new IllegalArgumentException("shortcut identity");
             final int shortcutUser=shortcut?(Integer)a.call(request.getParcelableExtra("shortcutUser",UserHandle.class),"getIdentifier"):-1;
+            final int targetUser=request.getIntExtra("userId",0);
             if(!shortcut){
-                // Package opens intentionally select the main task before retained mini-programs.
+                // Package opens intentionally select the task of the requested user before retained mini-programs.
                 Session retained=null;
-                synchronized(lock){for(Session s:sessions)if(pkg.equals(s.pkg)&&live(s)){retained=s;break;}}
+                synchronized(lock){for(Session s:sessions)if(pkg.equals(s.pkg)&&s.userId==targetUser&&live(s)){retained=s;break;}}
                 if(retained!=null){
                     if(!presentExisting(retained,request.getBooleanExtra("wakeStep",false))){
                         waitOpen(request,attempt,"wait-session",retained.taskId);return;
@@ -574,7 +581,7 @@ final class WindowEngine {
                 }
             }else synchronized(lock){a.call(root,"forAllTasks",new Class<?>[]{Consumer.class},(Consumer<Object>)task->{
                 try{ComponentName component=(ComponentName)a.field(task,"realActivity");
-                    if(component!=null&&pkg.equals(component.getPackageName())&&(Integer)a.field(task,"mUserId")==0
+                    if(component!=null&&pkg.equals(component.getPackageName())&&(Integer)a.field(task,"mUserId")==targetUser
                         &&a.bool(task,"isRootTask")&&a.bool(task,"isLeafTask")){
                         long moved=(Long)a.field(task,"mLastTimeMoved");if(moved>newest[0]){newest[0]=moved;candidate[0]=task;}
                     }
@@ -618,10 +625,8 @@ final class WindowEngine {
                     if(result<0||result>3)throw new IllegalStateException("快捷功能启动未获系统接受，result="+result);
                     request.putExtra("launchDispatched",true);
                 }else{
-                    Intent launch=context.getPackageManager().getLaunchIntentForPackage(pkg);
-                    if(launch==null)throw new IllegalStateException("没有启动入口");
                     if(id>=0)a.call(options,"setLaunchTaskId",new Class<?>[]{int.class},id);
-                    context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),options.toBundle());
+                    startLaunchIntent(pkg,targetUser,options);
                 }
                 handler.postDelayed(()->open(request,attempt+1),32);return;
             }
@@ -1732,8 +1737,11 @@ final class WindowEngine {
 
     private Session snapshot(int taskId,String pkg,String token)throws Exception{return snapshot(taskId,pkg,token,false);}
     private Session snapshot(int taskId, String pkg, String token,boolean linked) throws Exception {
+        return snapshot(taskId,pkg,token,linked,0);
+    }
+    private Session snapshot(int taskId, String pkg, String token,boolean linked,int expectedUser) throws Exception {
         Object task = taskForOpen(taskId,pkg);
-        Session s=new AndroidWindowAdmission(a,atm,resizeCandidate).snapshot(task,pkg,token,linked);
+        Session s=new AndroidWindowAdmission(a,atm,resizeCandidate,expectedUser).snapshot(task,pkg,token,linked);
         Object top=s.orientationActivity;
         s.landscape=initialLandscape(top,pkg,s.userId);
         s.orientationActivity=top;
@@ -1743,7 +1751,8 @@ final class WindowEngine {
         return s;
     }
 
-    private void validate(Object task) throws Exception {validate(task,false);}
+    private void validate(Object task) throws Exception {validate(task,false,0);}
+    private void validate(Object task,int expectedUser) throws Exception {validate(task,false,expectedUser);}
     static final class EntryNotReady extends IllegalStateException {
         EntryNotReady(){super(WindowAdmission.Rejection.WAIT.message);}
     }
@@ -1760,7 +1769,10 @@ final class WindowEngine {
         return true;
     }
     private void validate(Object task,boolean allowTransition) throws Exception {
-        new AndroidWindowAdmission(a,atm,resizeCandidate).validate(task,allowTransition);
+        validate(task,allowTransition,0);
+    }
+    private void validate(Object task,boolean allowTransition,int expectedUser) throws Exception {
+        new AndroidWindowAdmission(a,atm,resizeCandidate,expectedUser).validate(task,allowTransition);
     }
 
     private boolean identity(Object task, Session s) throws Exception {
@@ -1777,10 +1789,10 @@ final class WindowEngine {
     private boolean initialLandscape(Object activity,String pkg,int userId)throws Exception{
         if(activity==null)return false;
         android.content.pm.ActivityInfo entry=(android.content.pm.ActivityInfo)a.field(activity,"info");
-        Intent launch=context.getPackageManager().getLaunchIntentForPackage(pkg);
+        android.content.ComponentName component=UserLaunch.resolveComponent(context,pkg,userId);
         int launcher=entry.screenOrientation;
-        if(launch!=null&&launch.getComponent()!=null){
-            try{launcher=context.getPackageManager().getActivityInfo(launch.getComponent(),0).screenOrientation;}
+        if(component!=null){
+            try{launcher=context.getPackageManager().getActivityInfo(component,0).screenOrientation;}
             catch(android.content.pm.PackageManager.NameNotFoundException missing){return false;}
         }
         Boolean remembered=orientations.get(userId,pkg,entry.name);

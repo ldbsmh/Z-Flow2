@@ -35,7 +35,10 @@ public class WindowAdmissionTest {
         assertNull(WindowAdmission.displayUser(true, 0, 0));
         assertEquals(WindowAdmission.Rejection.DISPLAY_USER, WindowAdmission.displayUser(false, 0, 0));
         assertEquals(WindowAdmission.Rejection.DISPLAY_USER, WindowAdmission.displayUser(true, 1, 0));
-        assertEquals(WindowAdmission.Rejection.DISPLAY_USER, WindowAdmission.displayUser(true, 0, 10));
+        assertEquals("默认仍按主用户", WindowAdmission.Rejection.DISPLAY_USER, WindowAdmission.displayUser(true, 0, 10));
+        assertNull("目标用户=工作资料时接受该用户的任务", WindowAdmission.displayUser(true, 0, 10, 10));
+        assertEquals("用户不一致拒绝", WindowAdmission.Rejection.DISPLAY_USER, WindowAdmission.displayUser(true, 0, 0, 10));
+        assertEquals("请求目标为工作资料而任务在主用户：拒绝", WindowAdmission.Rejection.DISPLAY_USER, WindowAdmission.displayUser(true, 0, 0, 10));
         assertNull(WindowAdmission.activityType(1));
         assertEquals(WindowAdmission.Rejection.ACTIVITY_TYPE, WindowAdmission.activityType(2));
     }

@@ -11,8 +11,13 @@ final class AndroidWindowAdmission {
     private final FrameworkAccess a;
     private final Object atm;
     private final ThreadLocal<Object> resizeCandidate;
+    private final int expectedUser;
     AndroidWindowAdmission(FrameworkAccess access,Object atm,ThreadLocal<Object> resizeCandidate){
-        a=access;this.atm=atm;this.resizeCandidate=resizeCandidate;
+        this(access,atm,resizeCandidate,0);
+    }
+    /** @param expectedUser 请求的目标用户（0=主用户；工作资料/分身是 10、999 等）。 */
+    AndroidWindowAdmission(FrameworkAccess access,Object atm,ThreadLocal<Object> resizeCandidate,int expectedUser){
+        a=access;this.atm=atm;this.resizeCandidate=resizeCandidate;this.expectedUser=expectedUser;
     }
     static void require(WindowAdmission.Rejection rejection){
         if(rejection==null)return;
@@ -28,7 +33,7 @@ final class AndroidWindowAdmission {
         Object display=a.call(task,"getDisplayContent");
         int displayId=display==null?-1:(Integer)a.field(display,"mDisplayId");
         int userId=display!=null&&displayId==0?(Integer)a.field(task,"mUserId"):-1;
-        require(WindowAdmission.displayUser(display!=null,displayId,userId));
+        require(WindowAdmission.displayUser(display!=null,displayId,userId,expectedUser));
         require(WindowAdmission.activityType(a.integer(task,"getActivityType")));
         require(WindowAdmission.busy(a.entryBusy(task,allowTransition)));
         Object area=a.call(task,"getDisplayArea"),previous=resizeCandidate.get();resizeCandidate.set(task);

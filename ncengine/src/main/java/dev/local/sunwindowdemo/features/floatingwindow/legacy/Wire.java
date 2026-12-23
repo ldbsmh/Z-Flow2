@@ -74,8 +74,16 @@ final class Wire {
      *               因此不需要客户端自己算时机再补一条指令。
      */
     static void openApp(Context context,String pkg,int taskId,boolean wakeStep,boolean mini){
+        openApp(context,pkg,taskId,wakeStep,mini,0);
+    }
+    /**
+     * @param userId 目标用户（工作资料 / 分身是 10、999 等）；主用户传 0。
+     *               引擎按它挑选同用户的任务、启动时也按用户解析入口。
+     */
+    static void openApp(Context context,String pkg,int taskId,boolean wakeStep,boolean mini,int userId){
         Intent i=new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OPEN")
             .putExtra("package",pkg).putExtra("taskId",taskId).putExtra("token",token())
+            .putExtra("userId",userId)
             .putExtra("wakeStep",wakeStep).putExtra("hideRecents",new Config(context).hideRecents());
         if(mini)i.putExtra("mini",true);
         sendRequest(context,i);
