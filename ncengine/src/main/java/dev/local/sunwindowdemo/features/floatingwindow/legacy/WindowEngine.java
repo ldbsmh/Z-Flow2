@@ -154,10 +154,10 @@ final class WindowEngine {
     /** 超出上限时淘汰最旧的迷你窗，[keep] 一定不会被淘汰。 */
     private void evictPinned(Session keep,String why){
         int limit=MINI_WINDOW_LIMIT;
-        while(pinned.size()+(active!=null?1:0)>limit){
-            Session oldest=null;
-            for(Session p:pinned)if(p!=keep){oldest=p;break;}
-            if(oldest==null)break;
+        while(WindowSet.overLimit(active!=null,pinned.size())){
+            int idx=WindowSet.evictCandidate(pinned.size(),keep==null?-1:pinned.indexOf(keep));
+            if(idx<0)break;
+            Session oldest=pinned.get(idx);
             removePinned(oldest);
             log.accept("MINI_EVICT task="+oldest.taskId+" limit="+limit);
             finishGroup(oldest,false,why);
@@ -165,8 +165,8 @@ final class WindowEngine {
     }
     private boolean normalOccupied(){return active!=null&&!active.restoring&&"normal".equals(active.frame);}
     private boolean entryInputPending(Session s){
-        return visible(s)&&!s.restoring&&!s.closing&&!s.fullTransition&&!s.screenSuspended&&!s.prioritySuspended&&!s.rotation.active()
-            &&(s.entering||s.cover!=null&&!s.coverFullscreen);
+        return WindowSet.entryInputPending(visible(s),s.restoring,s.closing,s.fullTransition,s.screenSuspended,
+            s.prioritySuspended,s.rotation.active(),s.entering,s.cover!=null,s.coverFullscreen);
     }
     /** 把「打开即迷你」翻译成一条标准的 MINI 控制指令，复用已有的形态切换。 */
     private Intent miniControl(Session s){
