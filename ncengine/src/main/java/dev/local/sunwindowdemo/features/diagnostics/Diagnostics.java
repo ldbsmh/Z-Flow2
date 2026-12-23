@@ -18,6 +18,7 @@ public final class Diagnostics {
     private static volatile String processSource;
     private static volatile boolean enabled;
     private static volatile boolean observing;
+    private static final DiagnosticsBackoff BACKOFF=new DiagnosticsBackoff();
     private static final java.util.concurrent.atomic.AtomicBoolean REFRESH_PENDING=new java.util.concurrent.atomic.AtomicBoolean();
     private static void requestRefresh(Context context){
         if(REFRESH_PENDING.compareAndSet(false,true))WORKER.execute(()->{
@@ -45,33 +46,40 @@ public final class Diagnostics {
         QUEUE.offer(source + ":" + event + ":" + exception);
     }
     private static synchronized void refresh(Context context){
+        if(!BACKOFF.ready(SystemClock.elapsedRealtime()))return;
         try{
             Bundle state=context.getContentResolver().call(URI,"state",null,null);
-            boolean next=state!=null&&state.getBoolean("recording");
+            if(state==null)throw new IllegalStateException("diagnostics state unavailable");
+            boolean next=state.getBoolean("recording");
             if(next&&!enabled){QUEUE.clear();QUEUE.offer(processSource+":process_loaded:");}
-            enabled=next;
-        }catch(RuntimeException unavailable){enabled=false;}
+            enabled=next;if(!next)BACKOFF.succeeded();
+        }catch(RuntimeException unavailable){QUEUE.clear();enabled=false;BACKOFF.failed(SystemClock.elapsedRealtime());}
     }
     private static void flush() {
         Context context = application;
-        if (context == null) return;
+        if(context==null)return;
+        if(!BACKOFF.ready(SystemClock.elapsedRealtime())){QUEUE.clear();return;}
         try {
             if (!observing) {
                 context.getContentResolver().registerContentObserver(URI,true,new android.database.ContentObserver(null){
                     @Override public void onChange(boolean self){ requestRefresh(context); }
                 });
                 observing=true;refresh(context);
-            }
+            }else if(BACKOFF.retrying())refresh(context);
+            if(!BACKOFF.ready(SystemClock.elapsedRealtime()))return;
             StringBuilder batch = new StringBuilder();
             for (int i = 0; i < 32; i++) {
                 String line = QUEUE.poll();
                 if (line == null) break;
                 if (enabled) batch.append(line).append('\n');
             }
-            if (batch.length() != 0) context.getContentResolver().call(URI, "events", batch.toString(), null);
+            if(batch.length()!=0){
+                context.getContentResolver().call(URI,"events",batch.toString(),null);
+                BACKOFF.succeeded();
+            }
         } catch (RuntimeException ignored) {
             // Fail closed; never recursively diagnose failures or retain a retry backlog.
-            QUEUE.clear(); enabled = false;
+            QUEUE.clear();enabled=false;BACKOFF.failed(SystemClock.elapsedRealtime());
         }
     }
 }

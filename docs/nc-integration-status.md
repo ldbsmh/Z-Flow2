@@ -200,13 +200,14 @@ Z-Flow 自己）、`popup_bubble_block`（通知气泡拦截）、`trusted_calle
 
 ## 7. 已知问题与风险
 
-1. **引擎每秒 ~1.3 次 COMMAND/RESULT 自发自收**：自开机起持续，疑似 `tick()` 认为
-   有卡住的 active 会话。尚未排查，可能影响新窗口准入判断。
-2. **多迷你窗的焦点与输入分发**：`finishGroup` / `occupySlot` / `presentExisting`
-   都为多窗改过，多窗并发是既有逻辑没覆盖过的路径，若出现「展开 A 时 B 变黑/点不动」，
-   先抓 `adb logcat -s SunWindowDemo5 ZFlowMini`。
-3. **镜像默认值约束**：`WindowEngineSettings.MIRROR` 的默认值必须与引擎 `Config`
-   严格一致，否则「从没动过设置」的用户会在首次镜像时被改行为。
+1. **每秒约 1.3 次 STATUS 心跳**：源码复核确认来自 `SystemUiHost.poll` 的 750ms 定时查询，用于
+   前台任务、IME 和系统遮挡信息；熄屏停止、亮屏恢复，不是仅凭频率就能认定的卡死恢复循环。
+   本次保留该原生适配需要的轮询，未量测设备功耗。
+2. **多迷你窗的焦点与输入分发**：槽位、上限、生命周期和恢复判定已进入 JVM 核心并有测试；
+   `finishGroup` / `occupySlot` / `presentExisting` 的实际 WM 焦点与输入事务仍需真机回归。
+   若出现「展开 A 时 B 变黑/点不动」，抓 `adb logcat -s SunWindowDemo5 ZFlowMini`。
+3. **镜像默认值约束已统一来源**：`WindowEngineSettings`、`HostSettings` 与 `Config` 共用
+   `contracts.EngineKeys` 的 6 个布尔和 1 个整数定义，并由契约/引擎测试核对。增加设置时继续只改这一来源。
 4. **广播定向**：`SETTINGS_CHANGED` 必须 `setPackage("com.android.systemui")`，
    接收方还按发送方 UID 校验是本应用。改这条链路时两边都要过。
 

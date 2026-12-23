@@ -97,7 +97,7 @@ public class WindowCloseRecoveryTest {
         session=new WindowEngine.Session();session.task=task;session.taskId=192;session.pkg="example.app";
         session.component=task.realActivity.flattenToString();session.baseId="original";session.token=Wire.token();
         session.bounds=new Rect();session.crop=new Point(1200,2600);session.mode=1;session.topState=2;
-        session.restoring=true;session.originalConfig=new Configuration();
+        session.advance(WindowSessionState.Event.BEGIN_RESTORE);session.originalConfig=new Configuration();
         Object window=access.field(session.originalConfig,"windowConfiguration");
         access.call(window,"setWindowingMode",new Class<?>[]{int.class},1);
         access.call(window,"setAlwaysOnTop",new Class<?>[]{int.class},2);

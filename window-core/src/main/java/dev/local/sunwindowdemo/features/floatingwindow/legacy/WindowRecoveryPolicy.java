@@ -8,18 +8,28 @@ public final class WindowRecoveryPolicy {
         if(!identity||live&&!sameObject)return ready?Eligibility.RELEASE_STALE:Eligibility.REJECT;
         return !live&&!baseId&&!ready?Eligibility.WAIT:Eligibility.RESTORE;
     }
+    public static final int MAX_ATTEMPTS=100;
+    public static final long RETRY_DELAY_MS=100;
+    public static boolean retry(int attempt){return attempt<MAX_ATTEMPTS;}
+    public static boolean foregroundEndpoint(boolean selected,String reason){
+        return selected&&("小窗动画进入全屏".equals(reason)||"手动恢复".equals(reason));
+    }
+    /** A queued move-to-back request has no completion evidence until both facts agree. */
+    public static boolean waitingForBackground(boolean foreground,boolean requested,boolean complete,boolean visibleRequested){
+        return !foreground&&(requested&&!complete||visibleRequested);
+    }
     public static final class Retry {
         private int waits;
         private boolean readyRechecked;
         public int waits(){return waits;}
         public void resetWaits(){waits=0;}
         public void begin(){resetWaits();readyRechecked=false;}
-        public boolean failed(){return ++waits<=100;}
+        public boolean failed(){return ++waits<=MAX_ATTEMPTS;}
         public boolean needsReadinessCheck(){return !readyRechecked;}
         public boolean becameReady(){
             if(readyRechecked)return false;
             readyRechecked=true;
-            if(waits<=100)return false;
+            if(waits<=MAX_ATTEMPTS)return false;
             resetWaits();return true;
         }
     }

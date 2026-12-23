@@ -40,6 +40,20 @@ object FreeformRequestHandler {
     private const val SOURCE_SIDEBAR = "sidebar"
 
     private val requestGate = RequestGate()
+    private val pendingNotifications = java.util.Collections.synchronizedMap(
+        java.util.IdentityHashMap<LaunchRequest, PendingIntent>()
+    )
+    @Volatile private var backend: NcWindowBackend? = null
+    private fun backend(context: Context): NcWindowBackend = backend ?: synchronized(this) {
+        backend ?: NcWindowBackend.bind(context).also { backend = it }
+    }
+
+    /** Cancels only outstanding observations when the owning host is torn down. */
+    fun close() = synchronized(this) {
+        backend?.close()
+        backend = null
+        pendingNotifications.clear()
+    }
 
     @Volatile
     var duplicateWindowMs = 1_200L
@@ -234,7 +248,10 @@ object FreeformRequestHandler {
             return null
         }
         // 通知的启动凭据在派发前准备；Engine.submit 消费后即清空。
-        if (pendingIntent != null) NcWindowBackend.prepareNotification(pendingIntent, null)
+        if (pendingIntent != null) synchronized(pendingNotifications) {
+            if (pendingNotifications.size >= MAX_PENDING) return null
+            pendingNotifications[request] = pendingIntent
+        }
         return request
     }
 
@@ -244,7 +261,11 @@ object FreeformRequestHandler {
      * fail-closed：黑名单查询失败或命中都直接 [OpenResult.REJECTED]，不退回原生；
      * 不抛异常，异常一律翻译成结果枚举。
      */
-    fun dispatch(context: Context, request: LaunchRequest): OpenResult {
+    fun dispatch(context: Context, request: LaunchRequest): OpenResult =
+        open(context, request).submissionResult
+
+    fun open(context: Context, request: LaunchRequest): io.relimus.zflow.contracts.OpenHandle {
+        val notification = pendingNotifications.remove(request)
         val packageName = request.packageName
         val blacklisted = try {
             DatabaseRepository(context).isBlacklistedOrBlock(packageName, request.userId)
@@ -254,10 +275,16 @@ object FreeformRequestHandler {
         }
         if (blacklisted) {
             XLog.w("$TAG dispatch: $packageName user=${request.userId} blacklisted or db unavailable")
-            NcWindowBackend.prepareNotification(null, null)
-            return OpenResult.REJECTED
+            return io.relimus.zflow.contracts.OpenObservation.finished(OpenResult.REJECTED)
         }
-        return NcWindowBackend.submit(context, request)
+        val target = backend(context)
+        try {
+            if (notification != null) target.prepareNotification(request, notification, null)
+        } catch (failure: RuntimeException) {
+            target.discardNotification(request)
+            return io.relimus.zflow.contracts.OpenObservation.finished(OpenResult.REJECTED)
+        }
+        return target.open(request)
     }
 
     /**

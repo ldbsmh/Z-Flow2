@@ -31,7 +31,7 @@ object HookNotificationAction {
 
     private const val TAG = "HookNotificationAction"
 
-    fun init() {
+    fun init(): Unit = synchronized(HookRegistry) {
         if (inited && hookGeneration == HookRegistry.generation) return
         hookGeneration = HookRegistry.generation
         inited = false
@@ -54,7 +54,7 @@ object HookNotificationAction {
     /**
      * 强制被勾选应用的通知显示气泡（实际用作“打开小窗”）按钮。
      */
-    private fun hookShouldShowBubbleButton() {
+    private fun hookShouldShowBubbleButton() = synchronized(HookRegistry) {
         val clazz = loadClass(
             "com.android.systemui.statusbar.notification.row.NotificationContentView"
         )
@@ -76,13 +76,13 @@ object HookNotificationAction {
                         param.result = true
                     }
                 }
-            }
+            }?.forEach(HookRegistry::register)
     }
 
     /**
      * 拦截气泡展开点击 → 打开小窗。
      */
-    private fun hookExpandStackAndSelectBubble() {
+    private fun hookExpandStackAndSelectBubble() = synchronized(HookRegistry) {
         val clazz = loadClass("com.android.systemui.wmshell.BubblesManager")
         MethodFinder.fromClass(clazz)
             .filterByName("expandStackAndSelectBubble")
@@ -101,13 +101,13 @@ object HookNotificationAction {
                         param.result = null
                     }
                 }
-            }
+            }?.forEach(HookRegistry::register)
     }
 
     /**
      * 用户在通知上切换气泡时，若为勾选应用则改为打开小窗。
      */
-    private fun hookOnUserChangedBubble() {
+    private fun hookOnUserChangedBubble() = synchronized(HookRegistry) {
         val clazz = loadClass("com.android.systemui.wmshell.BubblesManager")
         MethodFinder.fromClass(clazz)
             .filterByName("onUserChangedBubble")
@@ -128,7 +128,7 @@ object HookNotificationAction {
                         param.result = null
                     }
                 }
-            }
+            }?.forEach(HookRegistry::register)
     }
 
     // ==================== 图标替换（反编译确认真实 Hook 点） ====================
@@ -140,7 +140,7 @@ object HookNotificationAction {
      * 这里在 after 里把图标换成 Z-Flow 的“小窗”图标（ic_popup_freeform），
      * 与桌面长按图标以小窗打开一致。
      */
-    private fun hookApplyBubbleAction() {
+    private fun hookApplyBubbleAction() = synchronized(HookRegistry) {
         val clazz = loadClass(
             "com.android.systemui.statusbar.notification.row.NotificationContentView"
         )
@@ -170,7 +170,7 @@ object HookNotificationAction {
                         }
                     }.onFailure { XLog.e("$TAG bind freeform action failed", it) }
                 }
-            }
+            }?.forEach(HookRegistry::register)
     }
 
     /**

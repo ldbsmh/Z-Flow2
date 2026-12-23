@@ -15,6 +15,18 @@ AIDL / 只服务于它的 system_server Hook），下表左列只作历史对照
 | Hook 框架 | 经典 Xposed API 82 | libxposed API 101 |
 | 入口 | 侧边栏 / 磁贴 / 通知 / 桌面长按 | 保留 Z-Flow 入口，斜滑改由 Z-Flow 轮盘承担（`docs/radial-gesture.md`） |
 
+## 重构后的边界
+
+纯规则位于 `window-core`、`gesture-core`、`audio-core`、`zflow-core`、`diagnostics-core`；`contracts` 提供有限请求/结果接口，`foundation` 提供操作、代次与 TTL 读取缓存。Android 运行时仍部署在 `app` 和 `ncengine`，没有为分层额外创建空的 runtime 模块。`tests/verify_architecture.py` 与 `:app:verifyFeatureBoundaries` 检查源文件所有者、Gradle 依赖、有限公开规则 API、编译类路径、入口及协议。
+
+`NcWindowBackend.bind(context)` 返回可实际调用的 `WindowBackend`。`open(request)` 返回 `OpenHandle`，区分广播已提交与协议 `openReply` 的最终处理结果。等待表上限 16、客户端超时 15 秒；关闭句柄只停止观察，不能撤销或重发已提交系统动作。通知凭据关联具体请求对象，用后移除；未派发证据不足时返回 `UNKNOWN`，不推定可以原生重发。
+
+`WindowEngine.Session` 的任务原状、Android 呈现资源与原生守卫分组保存。生命周期值只由 `WindowSessionState.next(Event)` 计算，经 `Session.advance` 单入口发布；动画代次与恢复规则在 JVM 测试。Task/Surface/锁/回执等仍在适配层。关闭顺序保持用户已验收的版本：先完成退后台，再恢复全屏；精确关闭目标过滤不影响原生 finish。
+
+Launcher 类/方法查找和可撤销安装由 `LauncherSwipeTargets` / `LauncherSwipeAdapter` 承担；`runOnceAtState` 仍同步注册，`SwipeCallbackGate` 阻止旧代回调推进新手势。`HookRegistry` 也登记通知四处 DSL Hook；既有通知视图上的监听由视图生命周期持有，reset 不重建这些视图。
+
+静音需求以明确功能所有者幂等保存，播放器以接口 ID、UID、IPlayer Binder 身份关联。只终止模块独立 shaper，不恢复猜测的全局/应用原始音量；单向 IPC 成功只表示提交。诊断录制规则和一致快照进入 `diagnostics-core`，队列仍限 64、每批 32，持续失败退避封顶 30 秒。
+
 ## 结构
 
 ```
@@ -39,8 +51,8 @@ Z-Flow/
 ```
 侧边栏 / 磁贴 / 通知 / 桌面长按
    → FreeformRequestHandler.create()
-   → NcWindowBackend
-   → Engine.openApp / openNotification
+   → NcWindowBackend.bind(context).open(request)
+   → Engine(context).open(request) → Wire.openApp / openNotification
    → 广播 io.relimus.zflow.COMMAND（发给 android 包 = system_server）
    → ncengine WindowEngine（真实 freeform 任务）
    → SystemUI 的 SystemUiHost + WindowControls（贴边图标、迷你窗、关闭区）

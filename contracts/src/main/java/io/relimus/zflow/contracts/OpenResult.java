@@ -22,6 +22,8 @@ public enum OpenResult {
     SUPERSEDED,
     /** 超时未收到有效证据，不能再发一次。 */
     TIMED_OUT,
+    /** 只取消本次回执观察，不撤销系统动作，也不允许原生重发。 */
+    CANCELLED,
     /** 尚无证据（例如仅发出一条系统广播、没有回执通道）。 */
     UNKNOWN;
 

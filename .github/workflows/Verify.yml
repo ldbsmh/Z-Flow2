@@ -29,20 +29,27 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v4
-      - name: Storage and auth regression (no Android build needed)
-        run: python3 tests/storage_audit_regression_test.py
-      - name: Unit tests and debug APK
+      - name: Architecture and storage regression
+        run: |
+          python3 tests/verify_architecture.py
+          python3 tests/verify_jvm_boundary.py
+          python3 -m unittest discover -s tests -p 'test_verify_architecture.py'
+          python3 tests/storage_audit_regression_test.py
+      - name: Core, adapter and app tests with debug APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
+          ./gradlew :foundation:test :contracts:test :window-core:test :gesture-core:test \
+            :audio-core:test :zflow-core:test :diagnostics-core:test \
+            :ncengine:testDebugUnitTest :app:testDebugUnitTest \
+            :app:verifyFeatureBoundaries :app:assembleDebug --stacktrace
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-reports
           path: |
-            app/build/reports/tests/
-            app/build/test-results/
+            */build/reports/tests/
+            */build/test-results/
           if-no-files-found: warn
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

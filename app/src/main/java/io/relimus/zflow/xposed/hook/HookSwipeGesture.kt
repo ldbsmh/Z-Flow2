@@ -10,16 +10,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
-import android.view.InputEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
-import io.github.kyuubiran.ezxhelper.core.util.ClassUtil.loadClass
 import io.github.kyuubiran.ezxhelper.core.util.ObjectUtil
 import io.relimus.zflow.app.ZFlow
 import io.relimus.zflow.broadcast.StartFreeformReceiver
@@ -48,8 +45,6 @@ import io.relimus.zflow.gesture.radial.RadialGestureGate
 import io.relimus.zflow.xposed.ui.radial.RadialItem
 import io.relimus.zflow.xposed.ui.radial.RadialMenuController
 import io.relimus.zflow.xposed.ui.radial.RadialTrace
-import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -133,12 +128,6 @@ object HookSwipeGesture {
 
     private var hookGeneration = -1L
 
-    private var gestureStateClassRef:
-        Class<*>? = null
-
-    private var gestureEndTargetClassRef:
-        Class<*>? = null
-
     private var hintView: View? = null
     private var dismissingHintView: View? = null
 
@@ -202,18 +191,7 @@ object HookSwipeGesture {
     private var gestureGeneration = 0L
     private var activeGestureHandler: Any? = null
 
-    /*
-     * 每个 Handler 当前注册的 generation。
-     * WeakHashMap 不会长期持有已经废弃的 Handler。
-     */
-    private val registeredHandlerGenerations =
-        WeakHashMap<Any, Long>()
-
-    private val hookedClassNames =
-        Collections.synchronizedSet(
-            HashSet<String>()
-        )
-
+    private val callbackGate = io.relimus.zflow.gesture.SwipeCallbackGate()
 
     // 进度分区枚举在 gesture-core 的 SwipeProgressZone。
 
@@ -487,6 +465,11 @@ object HookSwipeGesture {
         hookGeneration = HookRegistry.generation
         inited = false
 
+        swipeAdapter.close()
+        miniLaunchScheduler.cancel()
+        callbackGate.reset()
+        gestureGeneration += 1L
+
         // 热重载时清理手势运行态，避免旧状态残留
         hintView = null
         dismissingHintView = null
@@ -502,10 +485,11 @@ object HookSwipeGesture {
         lifecycleLog("init() enter")
 
         try {
-            hookSwipeGesture()
+            swipeAdapter.install()
             inited = true
             lifecycleLog("init() SUCCESS")
-            miniLog("hook ready classes=${hookedClassNames.size} ${hookedClassNames}")
+            val classes = swipeAdapter.installedHandlerClasses
+            miniLog("hook ready classes=${classes.size} $classes")
         } catch (throwable: Throwable) {
             inited = false
 
@@ -525,239 +509,41 @@ object HookSwipeGesture {
         }
     }
 
-    private fun hookSwipeGesture() {
-        val absSwipeClass =
-            loadOptionalClass(
-                "com.android.quickstep.AbsSwipeUpHandler"
+    /** Hook ABI 和安装生命周期由适配器持有；回调仍在原生调用栈内执行。 */
+    private val swipeAdapter = LauncherSwipeAdapter(
+        callbacks = object : LauncherSwipeAdapter.Callbacks {
+            override fun onInit(handler: Any, sourceClass: String) =
+                initializeHandlerFromInit(handler, sourceClass)
+
+            override fun onUpdate(handler: Any, sourceClass: String) =
+                handleHandlerUpdate(handler, sourceClass)
+
+            override fun onInput(param: XC_MethodHook.MethodHookParam): Boolean =
+                inputDispatchCoordinator.handleInputEvent(param)
+
+            override fun onFailure(operation: String, throwable: Throwable) {
+                gestureRecovery.recoverFromGestureFailure()
+                reportUnavailable(operation, throwable)
+            }
+        },
+        log = ::lifecycleLog,
+    )
+
+    private fun handleHandlerUpdate(handler: Any, sourceClass: String) {
+        val progress = SwipeHandleQueries.readProgress(handler)
+        if (!shouldProcessUpdate(handler, progress)) return
+
+        // 保持去重先于接管：非活动 Handler 只有达到显示阈值才补初始化。
+        if (activeGestureHandler !== handler) {
+            if (progress < PROGRESS_SHOW_THRESHOLD || progress.isNaN()) return
+            debugLog(
+                "ADOPT_HANDLER_FROM_UPDATE old=${identity(activeGestureHandler)} " +
+                    "new=${identity(handler)} progress=$progress sourceClass=$sourceClass"
             )
-
-        gestureStateClassRef =
-            loadOptionalClass(
-                "com.android.quickstep.GestureState"
-            )
-
-        gestureEndTargetClassRef =
-            loadOptionalClass(
-                "com.android.quickstep.GestureState\$GestureEndTarget"
-            )
-
-        hookTouchInteractionService()
-
-        var initHookCount = 0
-        var updateHookCount = 0
-
-        absSwipeClass?.let {
-            val absResult =
-                hookSwipeHandlerClass(it)
-
-            initHookCount += absResult.first
-            updateHookCount += absResult.second
+            initializeGestureHandler(handler, source = "updateFallback")
         }
-
-        /*
-         * 当前日志中实际使用的 Handler。
-         */
-        loadOptionalClass(
-            "com.android.quickstep.LauncherSwipeHandlerV2"
-        )?.let {
-            val result =
-                hookSwipeHandlerClass(it)
-
-            initHookCount += result.first
-            updateHookCount += result.second
-        }
-
-        /*
-         * 非 Launcher 或后备手势场景。
-         */
-        loadOptionalClass(
-            "com.android.quickstep.FallbackSwipeHandler"
-        )?.let {
-            val result =
-                hookSwipeHandlerClass(it)
-
-            initHookCount += result.first
-            updateHookCount += result.second
-        }
-
-        if (updateHookCount <= 0) {
-            lifecycleLog(
-                "SWIPE_HANDLER_HOOKS init=$initHookCount update=$updateHookCount " +
-                    "absSwipeClass=${absSwipeClass != null} " +
-                    "gestureState=${gestureStateClassRef != null} " +
-                    "gestureEndTarget=${gestureEndTargetClassRef != null}"
-            )
-            throw IllegalStateException(
-                "No updateSysUiFlags method was hooked"
-            )
-        }
-
-        lifecycleLog(
-            "HOOKS_INSTALLED initHookCount=$initHookCount " +
-                "updateHookCount=$updateHookCount"
-        )
-
-        debugLog(
-            "HOOKS_INSTALLED " +
-                "initHookCount=$initHookCount " +
-                "updateHookCount=$updateHookCount"
-        )
-    }
-
-    private fun loadOptionalClass(
-        className: String
-    ): Class<*>? {
-        return try {
-            loadClass(className)
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    /**
-     * 返回：
-     *
-     * first  = initStateCallbacks Hook 数量
-     * second = updateSysUiFlags Hook 数量
-     */
-    private fun hookSwipeHandlerClass(
-        handlerClass: Class<*>
-    ): Pair<Int, Int> {
-        if (
-            !hookedClassNames.add(
-                handlerClass.name
-            )
-        ) {
-            return 0 to 0
-        }
-
-        val initUnhooksCount =
-            HookRegistry.hookAll(
-                handlerClass,
-                "initStateCallbacks",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(
-                        param: MethodHookParam
-                    ) {
-                        val handler =
-                            param.thisObject
-                                ?: return
-
-                        try {
-                            initializeHandlerFromInit(
-                                handler = handler,
-                                sourceClass =
-                                    handlerClass.name
-                            )
-                        } catch (
-                            throwable: Throwable
-                        ) {
-                            gestureRecovery.recoverFromGestureFailure()
-
-                            reportUnavailable(
-                                operation =
-                                    "${handlerClass.name}.initStateCallbacks",
-                                throwable =
-                                    throwable
-                            )
-                        }
-                    }
-                }
-            )
-
-        val updateUnhooksCount =
-            HookRegistry.hookAll(
-                handlerClass,
-                "updateSysUiFlags",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(
-                        param: MethodHookParam
-                    ) {
-                        val handler =
-                            param.thisObject
-                                ?: return
-
-                        try {
-                            val progress =
-                                SwipeHandleQueries.readProgress(handler)
-
-                            if (
-                                !shouldProcessUpdate(
-                                    handler = handler,
-                                    progress = progress
-                                )
-                            ) {
-                                return
-                            }
-
-                            /*
-                             * 忽略所有非活动 Handler 的低/中进度更新。
-                             * 只有非活动 Handler 自身已经达到显示阈值时，
-                             * 才认为 initStateCallbacks Hook 漏掉了真正的新手势，
-                             * 并接管该 Handler。
-                             */
-                            if (activeGestureHandler !== handler) {
-                                if (progress >= PROGRESS_SHOW_THRESHOLD) {
-                                    debugLog(
-                                        "ADOPT_HANDLER_FROM_UPDATE " +
-                                            "old=${identity(activeGestureHandler)} " +
-                                            "new=${identity(handler)} " +
-                                            "progress=$progress " +
-                                            "sourceClass=${handlerClass.name}"
-                                    )
-
-                                    initializeGestureHandler(
-                                        handler = handler,
-                                        source = "updateFallback"
-                                    )
-                                } else {
-                                    // 非活动 Handler 的低/中进度直接忽略
-                                    return
-                                }
-                            }
-
-                            /*
-                             * 初始化后再次确认当前 Handler。
-                             */
-                            if (activeGestureHandler !== handler) {
-                                return
-                            }
-
-                            updateFlowCoordinator.handleUpdateSysUiFlags(
-                                handler = handler,
-                                progress = progress
-                            )
-                        } catch (
-                            throwable: Throwable
-                        ) {
-                            gestureRecovery.recoverFromGestureFailure()
-
-                            reportUnavailable(
-                                operation =
-                                    "${handlerClass.name}.updateSysUiFlags",
-                                throwable =
-                                    throwable
-                            )
-                        }
-                    }
-                }
-            )
-
-        lifecycleLog(
-            "HOOK_CLASS class=${handlerClass.name} " +
-                "initMethods=$initUnhooksCount " +
-                "updateMethods=$updateUnhooksCount"
-        )
-
-        debugLog(
-            "HOOK_CLASS " +
-                "class=${handlerClass.name} " +
-                "initMethods=$initUnhooksCount " +
-                "updateMethods=$updateUnhooksCount"
-        )
-
-        return initUnhooksCount to
-            updateUnhooksCount
+        if (activeGestureHandler !== handler) return
+        updateFlowCoordinator.handleUpdateSysUiFlags(handler, progress)
     }
 
     private fun initializeHandlerFromInit(
@@ -794,109 +580,28 @@ object HookSwipeGesture {
         val generation =
             beginGesture(handler)
 
-        val gestureStateClass =
-            gestureStateClassRef
-                ?: throw IllegalStateException(
-                    "GestureState class unavailable"
+        swipeAdapter.runOnEndTargetSet(
+            handler = handler,
+            beforeRegister = { callbackGate.register(handler, generation) },
+        ) { gestureState, homeTarget ->
+            if (!callbackGate.isCurrent(handler, generation, gestureGeneration, activeGestureHandler)) {
+                debugLog(
+                    "STALE_GESTURE_END callbackGeneration=$generation " +
+                        "currentGeneration=$gestureGeneration " +
+                        "registeredGeneration=${callbackGate.registeredGeneration(handler)} " +
+                        "handler=${identity(handler)} activeHandler=${identity(activeGestureHandler)}"
                 )
-
-        val gestureEndTargetClass =
-            gestureEndTargetClassRef
-                ?: throw IllegalStateException(
-                    "GestureEndTarget class unavailable"
-                )
-
-        val stateEndTargetSet =
-            XposedHelpers.getStaticIntField(
-                gestureStateClass,
-                "STATE_END_TARGET_SET"
-            )
-
-        val homeTarget =
-            gestureEndTargetClass
-                .enumConstants
-                // 按名字取 HOME：AOSP 恰好把它声明在第一位，OEM 分支不保证
-                ?.firstOrNull { it.toString() == "HOME" }
-                ?: throw IllegalStateException(
-                    "GestureEndTarget has no HOME constant"
-                )
-
-        val gestureState =
-            ObjectUtil.getObjectUntilSuperclass(
-                handler,
-                "mGestureState"
-            ) ?: throw IllegalStateException(
-                "mGestureState not found"
-            )
-
-        synchronized(registeredHandlerGenerations) {
-            registeredHandlerGenerations[handler] =
-                generation
-        }
-
-        XposedHelpers.callMethod(
-            gestureState,
-            "runOnceAtState",
-            stateEndTargetSet,
-            Runnable {
-                val registeredGeneration =
-                    synchronized(
-                        registeredHandlerGenerations
-                    ) {
-                        registeredHandlerGenerations[
-                            handler
-                        ]
-                    }
-
-                if (
-                    generation != gestureGeneration ||
-                    registeredGeneration != generation ||
-                    activeGestureHandler !== handler
-                ) {
-                    debugLog(
-                        "STALE_GESTURE_END " +
-                            "callbackGeneration=$generation " +
-                            "currentGeneration=$gestureGeneration " +
-                            "registeredGeneration=$registeredGeneration " +
-                            "handler=${identity(handler)} " +
-                            "activeHandler=${identity(activeGestureHandler)}"
-                    )
-
-                    return@Runnable
-                }
-
-                try {
-                    gestureEndCoordinator.handleGestureEnd(
-                        handler = handler,
-                        gestureState = gestureState,
-                        homeTarget = homeTarget
-                    )
-                } catch (
-                    throwable: Throwable
-                ) {
-                    gestureRecovery.recoverFromGestureFailure()
-
-                    reportUnavailable(
-                        operation = "gestureEnd",
-                        throwable = throwable
-                    )
-                } finally {
-                    synchronized(
-                        registeredHandlerGenerations
-                    ) {
-                        val current =
-                            registeredHandlerGenerations[
-                                handler
-                            ]
-
-                        if (current == generation) {
-                            registeredHandlerGenerations
-                                .remove(handler)
-                        }
-                    }
-                }
+                return@runOnEndTargetSet
             }
-        )
+            try {
+                gestureEndCoordinator.handleGestureEnd(handler, gestureState, homeTarget)
+            } catch (throwable: Throwable) {
+                gestureRecovery.recoverFromGestureFailure()
+                reportUnavailable(operation = "gestureEnd", throwable = throwable)
+            } finally {
+                callbackGate.complete(handler, generation)
+            }
+        }
 
         debugLog(
             "HANDLER_INITIALIZED " +
@@ -1152,7 +857,7 @@ object HookSwipeGesture {
             get() = this@HookSwipeGesture.radialController
 
         override fun isEventReceiverOwner(target: Any?): Boolean =
-            this@HookSwipeGesture.isEventReceiverOwner(target)
+            LauncherSwipeTargets.isEventReceiverOwner(target)
         override fun resolveContext(target: Any?): Context? =
             this@HookSwipeGesture.resolveContext(target)
         override fun appContext(): Context? = this@HookSwipeGesture.appContext()
@@ -1212,234 +917,6 @@ object HookSwipeGesture {
     }
 
     private val gestureRecovery = GestureRecovery(gestureRecoveryHost)
-
-    /**
-     * 触摸输入入口 Hook。
-     *
-     * Android 17 起 Launcher3/quickstep 重构了输入分发：
-     * TouchInteractionService 不再直接实现 onInputEvent，
-     * 该回调被下沉到内部类（如 TouchInteractionService$TISBinder 的
-     * InputEventReceiver、TouchInteractionInputConsumer 等）。
-     * 因此按固定类名+方法名精确匹配会全部落空，抛
-     * "TouchInteractionService.onInputEvent not found" 导致整个手势功能不可用。
-     *
-     * 这里改为多候选探测：
-     *   1. 依次在若干候选类上尝试 hook onInputEvent / onMotionEvent；
-     *   2. 全部落空时，退化为 hook 候选类中任意“单参且参数为 InputEvent/MotionEvent”
-     *      的方法，兼容被混淆或改名的实现；
-     *   3. 只要有一个安装成功就算成功，彻底失败才抛异常。
-     */
-    private fun hookTouchInteractionService() {
-        val candidateClassNames =
-            listOf(
-                /*
-                 * 新版 Quickstep（Pixel / 类原生以及多家 OEM 定制）把 TIS 的输入处理
-                 * 搬到了 TouchInteractionHandler，onInputEvent 是 private 的，
-                 * 且不再出现在 TouchInteractionService 上。
-                 *
-                 * 这是真机上唯一真正收到整条手势事件流的方法：之前名单里没有它，
-                 * 按签名兜底时只匹配到 MotionPauseDetector.addPosition（根本不是输入入口），
-                 * 于是 INPUT_HOOKS_INSTALLED 显示成功，实际 handleInputEvent 一次都没被调用 ——
-                 * 轮盘因此完全收不到 DOWN/MOVE/UP，表现为「没反应也没有日志」。
-                 */
-                "com.android.quickstep.TouchInteractionHandler",
-                "com.android.quickstep.TouchInteractionService",
-                "com.android.quickstep.TouchInteractionService\$TISBinder",
-                "com.android.quickstep.inputconsumers.TouchInteractionInputConsumer",
-                "com.android.quickstep.TouchInteractionInputConsumer",
-                "com.android.quickstep.InputConsumerController",
-                /*
-                 * ⚠️ 这里**不能**再列出 `InputConsumerController$InputEventReceiver`。
-                 *
-                 * 之前它被当成「更靠前的入口」加了进来，而它的 onInputEvent 方法体是：
-                 *
-                 *     listener.onInputEvent(ev);
-                 *     finishInputEvent(ev, true);   // ← 事件在这里才算被 ack
-                 *
-                 * 我们用 `param.result = null` 跳过方法体来吞事件，于是 finish 也被一起跳过：
-                 * 这条事件永远不 ack，InputDispatcher 等满 5 秒就会抛出
-                 *
-                 *     Input dispatching timed out (recents_animation_input_consumer is
-                 *     not responding. Waited 5001ms for MotionEvent)
-                 *
-                 * 因为连接建在 system_server 侧（gesture monitor），ANR 记在 system 进程上，
-                 * 用户看到的就是「进程 system 没有响应」。吞事件必须吞在
-                 * `finishInputEvent` 之下的那一层（TouchInteractionHandler.onInputEvent），
-                 * 接收器那一层只允许放行。
-                 */
-            )
-
-        val candidateMethodNames =
-            listOf("onInputEvent", "onMotionEvent")
-
-        val callback =
-            object : XC_MethodHook() {
-                override fun beforeHookedMethod(
-                    param: MethodHookParam
-                ) {
-                    try {
-                        /*
-                         * 轮盘接管期间把事件吞掉（方法没有返回值，setResult(null)
-                         * 即跳过原方法）。否则 Launcher 会同步跑自己的上滑手势，
-                         * 表现为「最近任务卡片和轮盘同时出现」。
-                         */
-                        if (inputDispatchCoordinator.handleInputEvent(param)) {
-                            param.result = null
-                        }
-                    } catch (throwable: Throwable) {
-                        gestureRecovery.recoverFromGestureFailure()
-
-                        reportUnavailable(
-                            operation = "onInputEvent",
-                            throwable = throwable
-                        )
-                    }
-                }
-            }
-
-        var installed = 0
-        val hookedDescriptions = mutableListOf<String>()
-        // 同一个方法可能从「子类精确匹配」和「父类遍历」两条路各命中一次，
-        // 重复挂载会让每条事件都被处理多遍（日志里一段 down 出现三行就是这么来的）。
-        val hookedSignatures = HashSet<String>()
-
-        // 1) 按已知方法名精确匹配（含父类：onInputEvent 有时声明在基类上）
-        for (className in candidateClassNames) {
-            if (isEventReceiverClass(className)) continue
-            var clazz: Class<*>? = loadOptionalClass(className)
-            var depth = 0
-            while (clazz != null && depth < 4) {
-                val methods =
-                    runCatching {
-                        clazz!!.declaredMethods.filter { method ->
-                            method.name in candidateMethodNames &&
-                                isSingleInputEventParam(method)
-                        }
-                    }.getOrNull().orEmpty()
-
-                for (method in methods) {
-                    val signature = signatureOf(method)
-                    if (!hookedSignatures.add(signature)) continue
-                    val ok = runCatching { HookRegistry.hookMethod(method, callback) }.isSuccess
-                    if (ok) {
-                        installed += 1
-                        hookedDescriptions +=
-                            "${method.declaringClass.simpleName}.${method.name}" +
-                                "(${method.parameterTypes[0].simpleName})"
-                    }
-                }
-                clazz = runCatching { clazz?.superclass }.getOrNull()
-                depth += 1
-            }
-        }
-
-        // 2) 名称匹配全部落空时，按签名兜底（单参 InputEvent/MotionEvent）
-        if (installed == 0) {
-            for (className in candidateClassNames) {
-                /*
-                 * 只接受看起来就是输入入口的类。
-                 *
-                 * 之前不设这道闸，兜底会匹配到 MotionPauseDetector.addPosition
-                 * 之类的「恰好收 MotionEvent」的工具方法，把 installed 撑成 1，
-                 * 于是「Hook 安装成功」但事件流根本没有接上。
-                 */
-                if (!className.contains("TouchInteraction") &&
-                    !className.contains("InputConsumer")
-                ) {
-                    continue
-                }
-                // 接收器同样是禁区，理由见候选名单上的注释（吞它 = 吞掉 finishInputEvent）。
-                if (isEventReceiverClass(className)) continue
-                val clazz = loadOptionalClass(className) ?: continue
-
-                val methods =
-                    runCatching {
-                        clazz.declaredMethods.filter { method ->
-                            isSingleInputEventParam(method)
-                        }
-                    }.getOrNull().orEmpty()
-
-                for (method in methods) {
-                    val signature = signatureOf(method)
-                    if (!hookedSignatures.add(signature)) continue
-                    runCatching {
-                        HookRegistry.hookMethod(method, callback)
-                    }.onSuccess {
-                        installed += 1
-                        hookedDescriptions +=
-                            "$className.${method.name}(signature)"
-                    }
-                }
-            }
-        }
-
-        if (installed == 0) {
-            // 彻底落空时，把候选类里所有方法名打出来，便于定位 Android 17 的真实入口
-            val dump = StringBuilder()
-            for (className in candidateClassNames) {
-                val clazz = loadOptionalClass(className)
-                if (clazz == null) {
-                    dump.append("[$className => CLASS_NOT_FOUND] ")
-                    continue
-                }
-                val names = runCatching {
-                    clazz.declaredMethods.joinToString(",") { m ->
-                        m.name + "(" +
-                            m.parameterTypes.joinToString("|") { it.simpleName } +
-                            ")"
-                    }
-                }.getOrDefault("<dump failed>")
-                dump.append("[$className => $names] ")
-            }
-            lifecycleLog("INPUT_HOOK_DUMP $dump")
-
-            throw IllegalStateException(
-                "No touch input entry point was hooked " +
-                    "(tried onInputEvent/onMotionEvent and " +
-                    "single InputEvent/MotionEvent parameter methods)"
-            )
-        }
-
-        lifecycleLog(
-            "INPUT_HOOKS_INSTALLED count=$installed " +
-                hookedDescriptions.joinToString(",")
-        )
-    }
-
-    /** 只认「单个 InputEvent / MotionEvent 参数」的方法，避免挂到 `(ev, displayId)` 这类重载。 */
-    private fun isSingleInputEventParam(method: java.lang.reflect.Method): Boolean {
-        val params = method.parameterTypes
-        if (params.size != 1) return false
-        return InputEvent::class.java.isAssignableFrom(params[0]) ||
-            MotionEvent::class.java.isAssignableFrom(params[0])
-    }
-
-    private fun signatureOf(method: java.lang.reflect.Method): String =
-        "${method.declaringClass.name}#${method.name}(${method.parameterTypes[0].name})"
-
-    /**
-     * 事件接收器（`InputEventReceiver` 家族）是禁挂区。
-     *
-     * 它们的 `onInputEvent` 方法体末尾就是 `finishInputEvent(ev, handled)`：
-     * 一旦用 `param.result = null` 跳过方法体，这条事件就永远不被 ack，
-     * InputDispatcher 等满 5 秒会把 ANR 记到 system 进程上
-     * （`recents_animation_input_consumer is not responding`）。
-     */
-    private fun isEventReceiverClass(className: String): Boolean =
-        className.endsWith("InputEventReceiver") ||
-            className.contains("InputEventReceiver\$")
-
-    /** [isEventReceiverClass] 的运行时版本：按 thisObject 的继承链判断。 */
-    private fun isEventReceiverOwner(target: Any?): Boolean {
-        var clazz: Class<*>? = target?.javaClass ?: return false
-        var depth = 0
-        while (clazz != null && clazz != Any::class.java && depth < 6) {
-            if (isEventReceiverClass(clazz.name)) return true
-            clazz = runCatching { clazz.superclass }.getOrNull()
-            depth += 1
-        }
-        return false
-    }
 
     // ===== 底角轮盘 =====
     // 轮盘的手势逻辑在 RadialGestureController（Host 适配见下）；这里只保留运行态字段与委托。

@@ -8,6 +8,25 @@ import static org.junit.Assert.*;
 public class WindowSetTest {
 
     @Test
+    public void normalSlotIgnoresMissingMiniAndRestoringSessions() {
+        WindowSessionState normal=WindowSessionState.initial();
+        assertFalse(WindowSet.normalOccupied(false,null));
+        assertTrue(WindowSet.normalOccupied(true,normal));
+        assertFalse(WindowSet.normalOccupied(true,normal.next(WindowSessionState.Event.MINI)));
+        assertFalse(WindowSet.normalOccupied(true,normal.next(WindowSessionState.Event.BEGIN_RESTORE)));
+        assertTrue("closing still owns its slot until restoration starts",WindowSet.normalOccupied(true,normal.next(WindowSessionState.Event.CLOSE)));
+    }
+
+    @Test
+    public void onlyDifferentExistingMiniIsRetainedWhenExpanding() {
+        assertTrue(WindowSet.retainDisplaced(true,true,"mini"));
+        assertFalse(WindowSet.retainDisplaced(false,true,"mini"));
+        assertFalse(WindowSet.retainDisplaced(true,false,"mini"));
+        assertFalse(WindowSet.retainDisplaced(true,true,"normal"));
+        assertFalse(WindowSet.retainDisplaced(true,true,null));
+    }
+
+    @Test
     public void limitCountsActivePlusPinned() {
         assertEquals(1, WindowSet.occupied(true, 0));
         assertEquals(2, WindowSet.occupied(true, 1));

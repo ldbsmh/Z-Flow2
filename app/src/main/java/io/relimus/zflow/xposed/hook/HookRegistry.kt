@@ -4,104 +4,96 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import io.relimus.zflow.xposed.hook.utils.XLog
-import java.util.Collections
+import java.lang.reflect.Method
 
 /**
- * 全局 Hook 注册表，支持热重载。
+ * 强引用持有可撤销 Hook；安装与 reset 串行，generation 单调递增。
+ * [beginInstallation] 支持局部适配器成组安装和失败回滚。
  *
- * 所有直接创建的 Hook（通过 [hookAll] / [findAndHookMethod] / [hookMethod]）
- * 都会登记 Unhook，热重载时调用 [reset] 统一取消。
- *
- * 热重载重初始化判定使用单调递增的 [generation]：
- * 每个 Hook 在自身 init 时把 [generation] 记入自己的 hookGeneration，
- * 下次 init 时若相等说明该 Hook 已是最新，跳过；否则重新初始化。
- * 多个 Hook 互不干扰（不存在共享布尔被消费的问题）。
- *
- * 注意：经 ezxhelper DSL（createHook/createHooks）创建的 Hook 不暴露 Unhook，
- * 无法被本注册表取消；这些 Hook 依赖 LSPosed 进程重启完成热重载，
- * 但 generation 机制仍能保证它们在新进程中正确重新初始化。
+ * HookNotificationAction 的四处 DSL Hook 同样登记返回的 Unhook。
+ * 视图上已绑定的监听器由原生视图生命周期持有，reset 不会重建现有通知行。
  */
 object HookRegistry {
-
     private const val TAG = "HookRegistry"
+    private val allUnhooks = HashSet<XC_MethodHook.Unhook>()
 
-    // 必须强引用持有：不少调用点丢弃 hook 的返回值，弱引用集合会在 reset 前
-    // 被 GC，被回收的钩子从此摘不掉，热重载后新旧两代回调同时跑
-    private val allUnhooks = Collections.synchronizedSet(HashSet<XC_MethodHook.Unhook>())
-
-    /**
-     * 当前代数。每次 reset 递增。
-     * 各 Hook 应把此值记入自己的 hookGeneration，用于判断是否需要重新初始化。
-     */
     @Volatile
     var generation: Long = 0L
         private set
 
-    /** 登记一个已有的 Unhook。 */
+    @Synchronized
     fun register(unhook: XC_MethodHook.Unhook) {
-        if (unhook != null) allUnhooks.add(unhook)
+        allUnhooks.add(unhook)
     }
 
-    /**
-     * 包装 XposedBridge.hookAllMethods，自动存储 Unhook。
-     * 返回 hook 数量。
-     */
-    fun hookAll(
-        clazz: Class<*>,
-        methodName: String,
-        callback: XC_MethodHook
-    ): Int {
+    @Synchronized
+    fun hookAll(clazz: Class<*>, methodName: String, callback: XC_MethodHook): Int {
         val unhooks = XposedBridge.hookAllMethods(clazz, methodName, callback)
         allUnhooks.addAll(unhooks)
         return unhooks.size
     }
 
-    /**
-     * 包装 XposedBridge.hookMethod，自动存储 Unhook。
-     */
-    fun hookMethod(
-        method: java.lang.reflect.Method,
-        callback: XC_MethodHook
-    ): XC_MethodHook.Unhook {
+    @Synchronized
+    fun hookMethod(method: Method, callback: XC_MethodHook): XC_MethodHook.Unhook {
         val unhook = XposedBridge.hookMethod(method, callback)
         allUnhooks.add(unhook)
         return unhook
     }
 
-    /**
-     * 包装 XposedHelpers.findAndHookMethod（可变参数版，末位为回调）。
-     * 自动存储 Unhook。
-     */
+    @Synchronized
     fun findAndHookMethod(
         clazz: Class<*>,
         methodName: String,
         vararg parameterTypesAndCallback: Any?
     ): XC_MethodHook.Unhook {
-        val unhook = XposedHelpers.findAndHookMethod(
-            clazz, methodName, *parameterTypesAndCallback
-        )
+        val unhook = XposedHelpers.findAndHookMethod(clazz, methodName, *parameterTypesAndCallback)
         allUnhooks.add(unhook)
         return unhook
     }
 
-    /**
-     * 重置：取消所有已登记钩子，并递增代数（触发各 Hook 重新初始化）。
-     * 在 MainHook.handleLoadPackage 最前面调用。
-     */
+    @Synchronized
+    internal fun beginInstallation(): Installation = Installation(generation)
+
+    /** 关闭后回调失效，包含已经留在 Launcher 原生状态机里、无法 unhook 的 Runnable。 */
+    internal class Installation internal constructor(private val installedGeneration: Long) : AutoCloseable {
+        private val unhooks = mutableListOf<XC_MethodHook.Unhook>()
+        @Volatile private var closed = false
+
+        val isActive: Boolean
+            get() = !closed && installedGeneration == generation
+
+        fun hookMethod(method: Method, callback: XC_MethodHook) {
+            synchronized(HookRegistry) {
+                check(isActive) { "Hook installation is closed or reset" }
+                unhooks += HookRegistry.hookMethod(method, callback)
+            }
+        }
+
+        override fun close() {
+            synchronized(HookRegistry) {
+                closed = true
+                unhooks.asReversed().forEach { unhook ->
+                    if (allUnhooks.remove(unhook)) cancel(unhook)
+                }
+                unhooks.clear()
+            }
+        }
+    }
+
+    private fun cancel(unhook: XC_MethodHook.Unhook) {
+        runCatching { unhook.unhook() }.onFailure { XLog.e("$TAG: unhook failed", it) }
+    }
+
+    /** 先使旧代回调失效，再撤销；单个失败不能阻止其余清理。 */
+    @Synchronized
     fun reset() {
+        generation += 1L
         val count = allUnhooks.size
         if (count > 0) {
             XLog.d("$TAG: unhooking $count hooks")
-            synchronized(allUnhooks) {
-                allUnhooks.forEach { unhook ->
-                    runCatching { unhook.unhook() }.onFailure {
-                        XLog.e("$TAG: unhook failed", it)
-                    }
-                }
-                allUnhooks.clear()
-            }
+            allUnhooks.forEach(::cancel)
+            allUnhooks.clear()
         }
-        generation += 1L
         XLog.d("$TAG: reset completed, generation=$generation")
     }
 }

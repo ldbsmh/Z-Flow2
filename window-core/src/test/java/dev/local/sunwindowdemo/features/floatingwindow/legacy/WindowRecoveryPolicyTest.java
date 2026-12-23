@@ -31,6 +31,29 @@ public class WindowRecoveryPolicyTest {
     }
 
     @Test
+    public void backgroundNeedsBothCompletionAndInvisibility() {
+        for(boolean foreground:new boolean[]{false,true})
+            for(boolean requested:new boolean[]{false,true})
+                for(boolean complete:new boolean[]{false,true})
+                    for(boolean visible:new boolean[]{false,true}) {
+                        boolean expected=!foreground&&(visible||requested&&!complete);
+                        assertEquals(expected,WindowRecoveryPolicy.waitingForBackground(foreground,requested,complete,visible));
+                    }
+    }
+
+    @Test
+    public void foregroundRecoveryRequiresSelectedExplicitEndpoint() {
+        assertTrue(WindowRecoveryPolicy.foregroundEndpoint(true,"手动恢复"));
+        assertTrue(WindowRecoveryPolicy.foregroundEndpoint(true,"小窗动画进入全屏"));
+        assertFalse(WindowRecoveryPolicy.foregroundEndpoint(false,"手动恢复"));
+        assertFalse(WindowRecoveryPolicy.foregroundEndpoint(true,"小窗退出动画完成"));
+        assertFalse(WindowRecoveryPolicy.foregroundEndpoint(true,null));
+        assertTrue(WindowRecoveryPolicy.retry(99));
+        assertFalse(WindowRecoveryPolicy.retry(100));
+        assertFalse(WindowRecoveryPolicy.retry(101));
+    }
+
+    @Test
     public void retryWaitsUpToHundred() {
         WindowRecoveryPolicy.Retry retry = new WindowRecoveryPolicy.Retry();
         retry.begin();

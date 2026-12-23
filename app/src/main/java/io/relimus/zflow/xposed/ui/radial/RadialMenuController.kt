@@ -8,8 +8,8 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.os.Bundle
 import android.view.View
+import io.relimus.zflow.foundation.Generation
 import io.relimus.zflow.providers.FreeformAppsProvider
 import io.relimus.zflow.providers.ProviderAccess
 import java.lang.ref.WeakReference
@@ -47,12 +47,13 @@ internal object RadialMenuController {
         "com.android.launcher3",
     )
 
-    private var view: RadialMenuView? = null
-    private var windowRef: WeakReference<android.view.WindowManager>? = null
+    private class MenuWindow(val view: RadialMenuView, val ownership: Generation.Ownership)
 
-    /** 展开批次号：后台补图标时校验，丢弃上一次窗口的过期结果。 */
-    @Volatile
-    private var iconGeneration = 0
+    private val windowGeneration = Generation()
+    private var activeMenu: MenuWindow? = null
+    private val view: RadialMenuView?
+        get() = activeMenu?.view
+    private var windowRef: WeakReference<android.view.WindowManager>? = null
 
     /** 实际生效的窗口类型，仅用于诊断（见 [attach] 里的选择顺序）。 */
     private var windowType = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -172,6 +173,9 @@ internal object RadialMenuController {
         val menu = RadialMenuView(context)
         menu.configure(placed, fitted, placeholders)
         if (!attach(menu)) return false
+        val window = MenuWindow(menu, windowGeneration.next())
+        activeMenu = window
+        items = placeholders
 
         /*
          * 模糊桌面（GestureEVO 那套观感）。
@@ -186,9 +190,7 @@ internal object RadialMenuController {
         menu.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         menu.animateIn()
 
-        view = menu
-        items = placeholders
-        loadIconsAsync(context, chosen, menu, iconSize, ++iconGeneration)
+        loadIconsAsync(context, chosen, window, iconSize)
 
         RadialTrace.log(
             "reveal ok corner=$corner count=$count rings=${fitted.rings} " +
@@ -203,28 +205,30 @@ internal object RadialMenuController {
     /**
      * 后台补图标。
      *
-     * [generation] 用来丢弃过期任务：用户可能在手势取消后立刻再展开一次，
+     * 窗口所有权用来丢弃过期任务：用户可能在手势取消后立刻再展开一次，
      * 上一个窗口的图标不能画到新窗口上（数量相同但应用不同，会配错图）。
      */
     private fun loadIconsAsync(
         context: Context,
         chosen: List<Favorite>,
-        menu: RadialMenuView,
+        window: MenuWindow,
         iconSize: Int,
-        generation: Int,
     ) {
         val app = context.applicationContext ?: context
         runCatching {
             Thread({
                 val bitmaps = chosen.map { favorite ->
+                    if (!window.ownership.isCurrent) return@Thread
                     runCatching { circularIcon(app, favorite, iconSize) }.getOrNull()
                 }
-                if (generation != iconGeneration) return@Thread
-                menu.post {
-                    if (generation != iconGeneration || view !== menu) return@post
-                    menu.applyIcons(bitmaps)
-                    val missing = bitmaps.count { it == null }
-                    if (missing > 0) RadialTrace.log("icons missing=$missing/${bitmaps.size}")
+                if (!window.ownership.isCurrent) return@Thread
+                window.view.post {
+                    window.ownership.publish {
+                        if (activeMenu !== window || !window.view.isAttachedToWindow) return@publish
+                        window.view.applyIcons(bitmaps)
+                        val missing = bitmaps.count { it == null }
+                        if (missing > 0) RadialTrace.log("icons missing=$missing/${bitmaps.size}")
+                    }
                 }
             }, "zflow-radial-icons").apply { isDaemon = true }.start()
         }
@@ -323,37 +327,40 @@ internal object RadialMenuController {
     fun currentItem(): RadialItem? = items.getOrNull(view?.currentSelection ?: -1)
 
     fun dismiss(immediate: Boolean = false, onFinished: (() -> Unit)? = null) {
-        val menu = view
+        val window = activeMenu
         val windowManager = windowRef?.get()
-        // 让还在跑的后台任务失效，避免把图标写到下一个窗口上。
-        iconGeneration += 1
-        view = null
+        window?.ownership?.stopResults()
+        activeMenu = null
         windowRef = null
         items = emptyList()
-        if (menu == null) {
-            // 没有窗口却可能留着模糊（状态被外部打断）：一并恢复，不能让桌面糊着。
+        if (window == null) {
+            // 也作废已进入退场动画的旧窗口，避免迟到的结束回调触碰下一代。
+            windowGeneration.invalidate()
             RadialBackdrop.clear("no_view")
             onFinished?.invoke()
             return
         }
+        val menu = window.view
         val detach = {
-            if (windowManager != null) {
-                runCatching { windowManager.removeViewImmediate(menu) }
-            }
-            // 模糊和窗口同生共死：退场动画期间保持（否则会看到「桌面突然变清晰、
-            // 圆盘还在慢慢淡出」），窗口一摘掉立刻恢复。
-            RadialBackdrop.clear(if (immediate) "immediate" else "dismiss")
+            window.ownership.finish(
+                release = {
+                    if (windowManager != null) {
+                        runCatching { windowManager.removeViewImmediate(menu) }
+                    }
+                },
+                onCurrentFinished = {
+                    // 旧窗口仍要摘掉；只有仍拥有模糊的这一代可以清模糊和通知完成。
+                    RadialBackdrop.clear(if (immediate) "immediate" else "dismiss")
+                    onFinished?.invoke()
+                },
+            )
             Unit
         }
         if (immediate || !menu.isAttachedToWindow) {
             detach()
-            onFinished?.invoke()
             return
         }
-        menu.animateOut {
-            detach()
-            onFinished?.invoke()
-        }
+        menu.animateOut(detach)
     }
 
     /** 进程内缓存图标位图的总入口，便于热重载时清理。 */

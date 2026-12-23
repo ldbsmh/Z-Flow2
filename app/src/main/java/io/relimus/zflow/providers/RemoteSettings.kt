@@ -7,7 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.ConcurrentHashMap
+import io.relimus.zflow.foundation.ReadCache
 
 /**
  * 供其它进程（SystemUI / Launcher / 被 hook 应用）读取 Z-Flow 设置的工具。
@@ -18,15 +18,14 @@ import java.util.concurrent.ConcurrentHashMap
 object RemoteSettings {
 
     private const val CACHE_MS = 250L
+    private const val FLAG_CACHE_MS = 3_000L
 
-    /** 开关缓存稍长一些：热路径（如 Resources 取尺寸）会频繁命中 */
-    private const val FLAG_CACHE_MS = 3000L
-
-    private val cache = ConcurrentHashMap<String, CacheEntry>()
-    private val appKeyCache = ConcurrentHashMap<String, AppKeyCacheEntry>()
+    private val cache = ReadCache<Any>(ttlMillis = CACHE_MS)
+    // 开关和触发区域复用较长缓存；TTL 显式传入同一个内存缓存机制。
+    private val flagCache = ReadCache<Any>(ttlMillis = FLAG_CACHE_MS)
+    private val appKeyCache = ReadCache<Boolean>(ttlMillis = CACHE_MS)
+    @Volatile private var notificationVersion: Long? = null
     private var observerRegistered = false
-
-    private class CacheEntry(val value: Any?, val at: Long)
 
     /**
      * 读取黑名单版本号。调用方（含被 hook 的应用进程）可自行与上次记录的版本比对，
@@ -35,14 +34,11 @@ object RemoteSettings {
     fun fetchBlacklistVersion(context: Context): Long? =
         fetchVersion(context, BlacklistProvider.METHOD_GET_VERSION, BlacklistProvider.AUTHORITY)
 
-    private object VERSION_KEY {
-        const val notification = "version:notification"
-    }
-    private class AppKeyCacheEntry(val key: Boolean, val at: Long)
-
     fun clearCache() {
         cache.clear()
+        flagCache.clear()
         appKeyCache.clear()
+        notificationVersion = null
     }
 
     /**
@@ -76,26 +72,18 @@ object RemoteSettings {
     fun isFeatureEnabledOrNull(context: Context, key: String): Boolean? {
         val cacheKey = "flag:$key"
         val now = android.os.SystemClock.uptimeMillis()
-        cache[cacheKey]?.let { cached ->
-            if (now - cached.at < FLAG_CACHE_MS) return cached.value as? Boolean
-        }
-
-        val value = runCatching {
-            val result = call(
-                context,
-                NotificationSettingsProvider.METHOD_GET_FEATURE_FLAG,
-                Bundle().apply { putString(NotificationSettingsProvider.EXTRA_FLAG_KEY, key) }
-            )
-            if (result == null || result.isDenied()) {
-                null
-            } else {
-                result.getBoolean(NotificationSettingsProvider.EXTRA_FLAG_VALUE, false)
-            }
-        }.getOrNull()
-
-        // 只缓存成功的读取：一次瞬时失败不应该把状态锁在缓存里
-        if (value != null) cache[cacheKey] = CacheEntry(value, now)
-        return value
+        return flagCache.getOrLoad(cacheKey, now) {
+            runCatching {
+                val result = call(
+                    context,
+                    NotificationSettingsProvider.METHOD_GET_FEATURE_FLAG,
+                    Bundle().apply { putString(NotificationSettingsProvider.EXTRA_FLAG_KEY, key) }
+                )
+                if (result == null || result.isDenied() ||
+                    !result.containsKey(NotificationSettingsProvider.EXTRA_FLAG_VALUE)) null
+                else result.getBoolean(NotificationSettingsProvider.EXTRA_FLAG_VALUE, false)
+            }.getOrNull()
+        } as? Boolean
     }
 
     /**
@@ -119,40 +107,37 @@ object RemoteSettings {
     fun getRadialTrigger(context: Context): RadialTriggerArea.Config? {
         val cacheKey = "radial_trigger"
         val now = android.os.SystemClock.uptimeMillis()
-        cache[cacheKey]?.let { cached ->
-            if (now - cached.at < FLAG_CACHE_MS) return cached.value as? RadialTriggerArea.Config
-        }
-        val value = runCatching {
-            val result = call(context, NotificationSettingsProvider.METHOD_GET_RADIAL_TRIGGER, null)
-            if (result == null || result.isDenied()) {
-                null
-            } else {
-                RadialTriggerArea.Config(
-                    centerXPercent = result.getInt(
-                        NotificationSettingsProvider.EXTRA_TRIGGER_X,
-                        RadialTriggerSettings.DEFAULT_CENTER_X,
-                    ),
-                    centerYPercent = result.getInt(
-                        NotificationSettingsProvider.EXTRA_TRIGGER_Y,
-                        RadialTriggerSettings.DEFAULT_CENTER_Y,
-                    ),
-                    widthPercent = result.getInt(
-                        NotificationSettingsProvider.EXTRA_TRIGGER_W,
-                        RadialTriggerSettings.DEFAULT_WIDTH,
-                    ),
-                    heightPercent = result.getInt(
-                        NotificationSettingsProvider.EXTRA_TRIGGER_H,
-                        RadialTriggerSettings.DEFAULT_HEIGHT,
-                    ),
-                    mirror = result.getBoolean(
-                        NotificationSettingsProvider.EXTRA_TRIGGER_MIRROR,
-                        RadialTriggerSettings.DEFAULT_MIRROR,
-                    ),
-                ).sanitized()
-            }
-        }.getOrNull()
-        if (value != null) cache[cacheKey] = CacheEntry(value, now)
-        return value
+        return flagCache.getOrLoad(cacheKey, now) {
+            runCatching {
+                val result = call(context, NotificationSettingsProvider.METHOD_GET_RADIAL_TRIGGER, null)
+                if (result == null || result.isDenied()) {
+                    null
+                } else {
+                    RadialTriggerArea.Config(
+                        centerXPercent = result.getInt(
+                            NotificationSettingsProvider.EXTRA_TRIGGER_X,
+                            RadialTriggerSettings.DEFAULT_CENTER_X,
+                        ),
+                        centerYPercent = result.getInt(
+                            NotificationSettingsProvider.EXTRA_TRIGGER_Y,
+                            RadialTriggerSettings.DEFAULT_CENTER_Y,
+                        ),
+                        widthPercent = result.getInt(
+                            NotificationSettingsProvider.EXTRA_TRIGGER_W,
+                            RadialTriggerSettings.DEFAULT_WIDTH,
+                        ),
+                        heightPercent = result.getInt(
+                            NotificationSettingsProvider.EXTRA_TRIGGER_H,
+                            RadialTriggerSettings.DEFAULT_HEIGHT,
+                        ),
+                        mirror = result.getBoolean(
+                            NotificationSettingsProvider.EXTRA_TRIGGER_MIRROR,
+                            RadialTriggerSettings.DEFAULT_MIRROR,
+                        ),
+                    ).sanitized()
+                }
+            }.getOrNull()
+        } as? RadialTriggerArea.Config
     }
 
     /**
@@ -162,18 +147,14 @@ object RemoteSettings {
     fun isNotificationFreeformEnabled(context: Context): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         val cacheKey = "notify_freeform"
-        cache[cacheKey]?.let { cached ->
-            if (now - cached.at < CACHE_MS) return cached.value as? Boolean ?: false
-        }
-
-        val value = runCatching {
-            val result = call(context, NotificationSettingsProvider.METHOD_IS_FREEFORM_ENABLED, null)
-            if (result.isDenied()) null
-            else result?.getBoolean(NotificationSettingsProvider.EXTRA_ENABLED, false)
-        }.getOrNull() ?: false
-
-        cache[cacheKey] = CacheEntry(value, now)
-        return value
+        return cache.getOrLoad(cacheKey, now) {
+            runCatching {
+                val result = call(context, NotificationSettingsProvider.METHOD_IS_FREEFORM_ENABLED, null)
+                if (result == null || result.isDenied() ||
+                    !result.containsKey(NotificationSettingsProvider.EXTRA_ENABLED)) null
+                else result.getBoolean(NotificationSettingsProvider.EXTRA_ENABLED, false)
+            }.getOrNull()
+        } as? Boolean ?: false
     }
 
     /**
@@ -182,39 +163,23 @@ object RemoteSettings {
      */
     fun getNotificationEnabledApps(context: Context): Set<String>? {
         val key = "notification_enabled_apps"
-        val cached = cache[key]
         val now = android.os.SystemClock.uptimeMillis()
-        if (cached != null && now - cached.at < CACHE_MS) {
-            @Suppress("UNCHECKED_CAST")
-            return cached.value as? Set<String>
-        }
-
-        // 名单在设置页被修改时版本号会变化，这里先比对版本号，
-        // 变化则立即丢弃缓存，而不是继续等 TTL 过期。
-        val version = fetchVersion(context, NotificationSettingsProvider.METHOD_GET_APP_LIST_VERSION)
-        val cachedVersion = cache[VERSION_KEY.notification]?.value as? Long
-        if (version != null && cachedVersion != null && version != cachedVersion) {
-            cache.remove(key)
-            appKeyCache.clear()
-        }
-        if (version != null) {
-            cache[VERSION_KEY.notification] = CacheEntry(version, now)
-        }
-
-        val result = runCatching {
-            val bundle = call(context, NotificationSettingsProvider.METHOD_GET_ENABLED_APPS, null)
-            if (bundle == null || bundle.isDenied()) {
-                null
-            } else {
-                bundle.getStringArray(NotificationSettingsProvider.EXTRA_RESULT)?.toSet()
+        @Suppress("UNCHECKED_CAST")
+        return cache.getOrLoad(key, now) {
+            // TTL 命中时不做 IPC；未命中时比对版本并丢弃单包名缓存。
+            val version = fetchVersion(context, NotificationSettingsProvider.METHOD_GET_APP_LIST_VERSION)
+            val cachedVersion = notificationVersion
+            if (version != null && cachedVersion != null && version != cachedVersion) {
+                appKeyCache.clear()
             }
-        }.getOrNull()
+            if (version != null) notificationVersion = version
 
-        // 失败结果不缓存，避免一次瞬时异常把“不接管”状态锁定 250ms
-        if (result != null) {
-            cache[key] = CacheEntry(result, now)
-        }
-        return result
+            runCatching {
+                val bundle = call(context, NotificationSettingsProvider.METHOD_GET_ENABLED_APPS, null)
+                if (bundle == null || bundle.isDenied()) null
+                else bundle.getStringArray(NotificationSettingsProvider.EXTRA_RESULT)?.toSet()
+            }.getOrNull()
+        } as? Set<String>
     }
 
     /**
@@ -225,13 +190,10 @@ object RemoteSettings {
     fun isNotificationEnabled(context: Context, packageName: String): Boolean {
         if (packageName.isBlank()) return false
         val now = android.os.SystemClock.uptimeMillis()
-        appKeyCache[packageName]?.let { entry ->
-            if (now - entry.at < CACHE_MS) return entry.key
-        }
-
-        val enabled = getNotificationEnabledApps(context)?.contains(packageName) ?: false
-        appKeyCache[packageName] = AppKeyCacheEntry(enabled, now)
-        return enabled
+        // 未知名单不转成可缓存的 false；下一次回调仍可重试 Provider。
+        return appKeyCache.getOrLoad(packageName, now) {
+            getNotificationEnabledApps(context)?.contains(packageName)
+        } ?: false
     }
 
     /** 读取名单版本号；查询失败返回 null（退化为 TTL 缓存）。 */
@@ -241,7 +203,8 @@ object RemoteSettings {
         authority: String? = null
     ): Long? = runCatching {
         val bundle = call(context, method, null, authority)
-        if (bundle == null || bundle.isDenied()) null
+        if (bundle == null || bundle.isDenied() ||
+            !bundle.containsKey(NotificationSettingsProvider.EXTRA_VERSION)) null
         else bundle.getLong(NotificationSettingsProvider.EXTRA_VERSION, 0L)
     }.getOrNull()
 

@@ -9,95 +9,180 @@ import java.util.Map;
 import static org.junit.Assert.*;
 
 public class MuteStateTest {
+    private enum Owner { WINDOW, OTHER }
 
-    private static Map<Integer, Integer> players(int... pairs) {
-        Map<Integer, Integer> map = new LinkedHashMap<>();
-        for (int i = 0; i < pairs.length; i += 2) map.put(pairs[i], pairs[i + 1]);
+    private static MuteState.Player player(int id, int uid) {
+        return new MuteState.Player(id, uid, new Object());
+    }
+
+    private static Map<Integer, MuteState.Player> players(MuteState.Player... players) {
+        Map<Integer, MuteState.Player> map = new LinkedHashMap<>();
+        for (MuteState.Player player : players) map.put(player.playerId(), player);
         return map;
     }
 
-    @Test
-    public void muteThenSyncShapesMatchingPlayers() {
+    @Test public void muteThenSyncOnlyShapesDemandedUid() {
         MuteState state = new MuteState();
-        state.mute(10123);
-        List<MuteState.Op> ops = state.plan(players(1, 10123, 2, 1000));
-        assertEquals("只压目标 UID 的播放器", 1, ops.size());
-        assertEquals(MuteState.Op.Kind.MUTE, ops.get(0).kind());
-        assertEquals(1, ops.get(0).playerId());
-        assertEquals(10123, ops.get(0).uid());
+        MuteState.Player target = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.MUTE, target)),
+                state.plan(players(target, player(2, 1000))));
+        assertEquals(0, state.shapedCount());
     }
 
-    @Test
-    public void alreadyShapedPlayerIsNotMutedAgain() {
+    @Test public void duplicateRequestsNeedOnlyOneRelease() {
         MuteState state = new MuteState();
-        state.mute(10123);
-        List<MuteState.Op> ops = state.plan(players(1, 10123));
-        assertEquals(1, ops.size());
-        state.committedMute(1, 10123);
-        assertTrue("已压住的播放器不再重复下发", state.plan(players(1, 10123)).isEmpty());
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.setMuted(10123, Owner.WINDOW, false);
+        state.setMuted(10123, Owner.WINDOW, false);
+        assertFalse(state.isMuted(10123));
+        assertFalse(state.shouldListen());
     }
 
-    @Test
-    public void releaseRestoresShapedPlayersOfUnmutedUid() {
+    @Test public void duplicateReleaseCannotClearAnotherOwnerOrUid() {
         MuteState state = new MuteState();
-        state.mute(10123);
-        state.committedMute(1, 10123);
-        state.committedMute(2, 10123);
-        state.release(10123);
-        List<MuteState.Op> ops = state.plan(players(1, 10123, 2, 10123));
-        assertEquals(2, ops.size());
-        assertEquals(MuteState.Op.Kind.RELEASE, ops.get(0).kind());
-        assertEquals(MuteState.Op.Kind.RELEASE, ops.get(1).kind());
-    }
-
-    @Test
-    public void playerGoneFromLiveListIsReleased() {
-        MuteState state = new MuteState();
-        state.mute(10123);
-        state.committedMute(1, 10123);
-        List<MuteState.Op> ops = state.plan(players());
-        assertEquals("播放器已消失但要恢复", 1, ops.size());
-        assertEquals(MuteState.Op.Kind.RELEASE, ops.get(0).kind());
-    }
-
-    @Test
-    public void failedMuteIsRetriedNextSync() {
-        MuteState state = new MuteState();
-        state.mute(10123);
-        state.plan(players(1, 10123)); // 这次压失败，没调 committedMute
-        assertEquals("失败不记，下次还会压", 1, state.plan(players(1, 10123)).size());
-    }
-
-    @Test
-    public void listenLifecycle() {
-        MuteState state = new MuteState();
-        assertFalse("没有需求也不用监听", state.shouldListen());
-        state.mute(10123);
+        MuteState.Player target = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.setMuted(10123, Owner.OTHER, true);
+        state.setMuted(10124, Owner.WINDOW, true);
+        state.committedMute(target);
+        state.setMuted(10123, Owner.WINDOW, false);
+        state.setMuted(10123, Owner.WINDOW, false);
+        assertTrue(state.isMuted(10123));
+        assertTrue(state.isMuted(10124));
+        assertTrue(state.plan(players(target)).isEmpty());
+        state.setMuted(10123, Owner.OTHER, false);
+        assertFalse(state.isMuted(10123));
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.RELEASE, target)), state.plan(players(target)));
+        state.committedRelease(target);
         assertTrue(state.shouldListen());
-        state.release(10123);
-        assertFalse("需求清空且没有已压播放器时注销监听", state.shouldListen());
+        state.setMuted(10124, Owner.WINDOW, false);
+        assertFalse(state.shouldListen());
     }
 
-    @Test
-    public void duplicateMuteAndReleaseAreHarmless() {
+    @Test public void freshSnapshotOfSameEndpointDoesNotRemute() {
         MuteState state = new MuteState();
-        state.mute(10123);
-        state.mute(10123);
-        state.release(10123);
-        state.release(10123);
-        assertFalse(state.isMuted(10123));
-        assertTrue(state.plan(players(1, 10123)).isEmpty());
+        MuteState.Player target = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.committedMute(target);
+        MuteState.Player snapshot = new MuteState.Player(1, 10123, target.instance());
+        assertTrue(state.plan(players(snapshot)).isEmpty());
+        assertEquals(1, state.shapedCount());
     }
 
-    @Test
-    public void twoOwnersShareOneUidDemand() {
-        // 两个窗口都静音同一个 UID：释放一次后需求仍在，直到第二个也释放。
+    @Test public void failedMuteRemainsUncommittedAndRetries() {
         MuteState state = new MuteState();
-        state.mute(10123);
-        state.mute(10123);
-        state.release(10123);
-        assertTrue("还有第二个需求未释放", state.isMuted(10123));
-        state.release(10123);
-        assertFalse(state.isMuted(10123));
+        MuteState.Player target = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.plan(players(target));
+        assertEquals(0, state.shapedCount());
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.MUTE, target)), state.plan(players(target)));
+    }
+
+    @Test public void releaseWithoutLivePlayerStillNamesOriginalEndpoint() {
+        MuteState state = new MuteState();
+        MuteState.Player target = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.committedMute(target);
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.RELEASE, target)), state.plan(players()));
+        state.committedRelease(target);
+        assertTrue(state.plan(players()).isEmpty());
+        assertTrue(state.shouldListen());
+    }
+
+    @Test public void lastOwnerReleaseWaitsForShaperReleaseBeforeUnregistering() {
+        MuteState state = new MuteState();
+        MuteState.Player first = player(1, 10123), second = player(2, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.committedMute(first);
+        state.committedMute(second);
+        state.setMuted(10123, Owner.WINDOW, false);
+        assertFalse(state.hasAnyDemand());
+        assertTrue(state.shouldListen());
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.RELEASE, first),
+                new MuteState.Op(MuteState.Op.Kind.RELEASE, second)), state.plan(players(first, second)));
+        state.committedRelease(first);
+        assertTrue(state.shouldListen());
+        state.committedRelease(second);
+        assertFalse(state.shouldListen());
+        assertTrue(state.plan(players(first, second)).isEmpty());
+    }
+
+    @Test public void reusedIdWithDifferentUidReleasesOldBeforeMutingNew() {
+        MuteState state = new MuteState();
+        MuteState.Player old = player(1, 10123), replacement = player(1, 10124);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.setMuted(10124, Owner.OTHER, true);
+        state.committedMute(old);
+        List<MuteState.Op> ops = state.plan(players(replacement));
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.RELEASE, old),
+                new MuteState.Op(MuteState.Op.Kind.MUTE, replacement)), ops);
+        state.committedRelease(old);
+        state.committedMute(replacement);
+        assertTrue(state.plan(players(replacement)).isEmpty());
+    }
+
+    @Test public void reusedIdWithUndemandedUidOnlyReleasesOld() {
+        MuteState state = new MuteState();
+        MuteState.Player old = player(1, 10123), replacement = player(1, 10124);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.committedMute(old);
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.RELEASE, old)), state.plan(players(replacement)));
+    }
+
+    @Test public void sameIdAndUidWithNewEndpointMustBeRemuted() {
+        MuteState state = new MuteState();
+        MuteState.Player old = player(1, 10123), replacement = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.committedMute(old);
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.RELEASE, old),
+                new MuteState.Op(MuteState.Op.Kind.MUTE, replacement)), state.plan(players(replacement)));
+    }
+
+    @Test public void sameEndpointWithChangedUidStillNeedsNewIdentity() {
+        MuteState state = new MuteState();
+        MuteState.Player old = player(1, 10123);
+        MuteState.Player replacement = new MuteState.Player(1, 10124, old.instance());
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.setMuted(10124, Owner.WINDOW, true);
+        state.committedMute(old);
+        assertEquals(List.of(new MuteState.Op(MuteState.Op.Kind.RELEASE, old),
+                new MuteState.Op(MuteState.Op.Kind.MUTE, replacement)), state.plan(players(replacement)));
+    }
+
+    @Test public void delayedOldReleaseCannotForgetNewInstance() {
+        MuteState state = new MuteState();
+        MuteState.Player old = player(1, 10123), replacement = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.committedMute(old);
+        state.committedRelease(old);
+        state.committedMute(replacement);
+        state.committedRelease(old);
+        assertEquals(1, state.shapedCount());
+        assertTrue(state.plan(players(replacement)).isEmpty());
+    }
+
+    @Test public void failedReleaseIsForgottenAfterAttempt() {
+        MuteState state = new MuteState();
+        MuteState.Player target = player(1, 10123);
+        state.setMuted(10123, Owner.WINDOW, true);
+        state.committedMute(target);
+        state.setMuted(10123, Owner.WINDOW, false);
+        assertEquals(1, state.plan(players(target)).size());
+        state.committedRelease(target); // WindowAudio reports even a failed RELEASE attempt.
+        assertEquals(0, state.shapedCount());
+        assertTrue(state.plan(players(target)).isEmpty());
+        assertFalse(state.shouldListen());
+    }
+
+    @Test(expected = NullPointerException.class)
+    public void missingOwnerIsRejected() {
+        new MuteState().setMuted(10123, null, true);
+    }
+
+    @Test(expected = NullPointerException.class)
+    public void missingEndpointCannotDescribeAShapedPlayer() {
+        new MuteState.Player(1, 10123, null);
     }
 }

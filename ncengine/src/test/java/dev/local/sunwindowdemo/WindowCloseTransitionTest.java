@@ -69,7 +69,7 @@ public class WindowCloseTransitionTest {
         WindowCloseRecoveryTest.set(engine,"lock",new Object());
         WindowCloseRecoveryTest.set(engine,"handler",new Handler(Looper.getMainLooper()));
         display=new Node(null);task=new Node(display);activity=new Node(task);
-        session=new WindowEngine.Session();session.task=task;session.restoring=true;session.backRequested=true;
+        session=new WindowEngine.Session();session.task=task;session.advance(WindowSessionState.Event.BEGIN_RESTORE);session.backRequested=true;
         session.startMask=new TaskVisibilityGuard(access,task);session.startMask.hide();
         WindowCloseRecoveryTest.set(engine,"sessions",List.of(session));
         info=new Info();transition=new Transition();finish=new SurfaceControl.Transaction();

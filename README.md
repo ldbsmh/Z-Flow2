@@ -34,12 +34,23 @@ Z-Flow 是一个基于 Xposed 的自由窗口增强模块，让应用以真实 f
 
 ```bash
 ./gradlew :app:assembleDebug          # app/build/outputs/apk/debug/
-./gradlew :app:testDebugUnitTest      # JVM 单测
+./gradlew :foundation:test :contracts:test :gesture-core:test :window-core:test \
+  :audio-core:test :zflow-core:test :diagnostics-core:test \
+  :ncengine:testDebugUnitTest :app:testDebugUnitTest :app:verifyFeatureBoundaries
+python3 tests/verify_architecture.py
+python3 -m unittest discover -s tests -p 'test_verify_architecture.py'
 python3 tests/storage_audit_regression_test.py   # 静态回归（不需要 Android SDK）
 ```
 
 release 签名从根目录 `keystore.properties` 读取（模板见 `keystore.properties.example`），
 CI 用 `SIGNING_*` 环境变量注入。两种都没配时只产出未签名 APK。
+
+## 模块边界
+
+`app` 和 `ncengine` 承担 Android 组合与执行；`contracts` 定义开窗/设置的有限契约，
+`foundation` 管理请求观察、代次与缓存。`gesture-core`、`window-core`、`audio-core`、
+`zflow-core`、`diagnostics-core` 只处理采样后的值和决定，不依赖 Android 或其他功能核心。
+实际依赖和协议入口由架构检查与 CI 约束，维护边界见下方引擎文档。
 
 ## 文档
 

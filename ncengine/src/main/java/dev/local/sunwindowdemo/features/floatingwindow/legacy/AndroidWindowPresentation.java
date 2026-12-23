@@ -38,9 +38,9 @@ final class AndroidWindowPresentation {
         boolean reusable=!leashed&&s.cover!=null&&s.cover.reusesPresentation(s.placement);
         switch(WindowPresentation.presentation(leashed,reusable)){
             case NATIVE_LEASH -> {
-                if(s.entering||s.closing)a.opacity(s.task,0);
+                if(s.state().entering()||s.state().closing())a.opacity(s.task,0);
                 if(s.cover==null&&s.decoration!=null){
-                    if(WindowPresentation.hideOnlyHandle("normal".equals(s.frame),s.entering,s.closing,s.fullTransition))s.decoration.hideHandle(s.task);
+                    if(WindowPresentation.hideOnlyHandle("normal".equals(s.state().frame()),s.state().entering(),s.state().closing(),s.state().fullTransition()))s.decoration.hideHandle(s.task);
                     else s.decoration.hide(s.task);
                 }
             }
@@ -61,7 +61,7 @@ final class AndroidWindowPresentation {
     }
     private void live(WindowEngine.Session s)throws Exception{
         FrameworkAccess a=owner.a;
-        if(WindowPresentation.adjustForIme("normal".equals(s.frame),s.resizing,s.coverFollowing,s.transitioning,s.entering,s.fullTransition)){
+        if(WindowPresentation.adjustForIme("normal".equals(s.state().frame()),s.resizing,s.coverFollowing,s.state().transitioning(),s.state().entering(),s.state().fullTransition())){
             Geometry.Placement adjusted=owner.normalForIme(s);
             if(adjusted!=null&&!adjusted.equals(s.placement)){s.placement=adjusted;owner.imePlacementChanged(s);}
         }

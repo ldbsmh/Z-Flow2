@@ -13,6 +13,15 @@ public final class WindowSet {
     /** 同时存在的小窗上限（含前台窗）。固定 2：超出时淘汰最旧的迷你窗。 */
     public static final int MINI_WINDOW_LIMIT = 2;
 
+    public static boolean normalOccupied(boolean activePresent,WindowSessionState active) {
+        return activePresent&&!active.restoring()&&"normal".equals(active.frame());
+    }
+
+    /** Expanding a pinned mini leaves an existing mini retained, displacing only the normal slot. */
+    public static boolean retainDisplaced(boolean present,boolean different,String frame) {
+        return present&&different&&"mini".equals(frame);
+    }
+
     /** 当前总占用 = 前台窗（有则 1）+ 挂起的迷你窗数量。 */
     public static int occupied(boolean activePresent, int pinnedCount) {
         return (activePresent ? 1 : 0) + Math.max(0, pinnedCount);

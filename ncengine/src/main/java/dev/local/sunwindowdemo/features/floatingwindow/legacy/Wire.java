@@ -81,11 +81,15 @@ final class Wire {
      *               引擎按它挑选同用户的任务、启动时也按用户解析入口。
      */
     static void openApp(Context context,String pkg,int taskId,boolean wakeStep,boolean mini,int userId){
+        openApp(context,pkg,taskId,wakeStep,mini,userId,null);
+    }
+    static void openApp(Context context,String pkg,int taskId,boolean wakeStep,boolean mini,int userId,ResultReceiver reply){
         Intent i=new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OPEN")
             .putExtra("package",pkg).putExtra("taskId",taskId).putExtra("token",token())
             .putExtra("userId",userId)
             .putExtra("wakeStep",wakeStep).putExtra("hideRecents",new Config(context).hideRecents());
         if(mini)i.putExtra("mini",true);
+        if(reply!=null)i.putExtra("openReply",reply);
         sendRequest(context,i);
     }
     static void openNotification(Context context,String pkg,PendingIntent launch,Intent fill,ResultReceiver reply){
