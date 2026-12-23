@@ -37,6 +37,8 @@ import io.relimus.zflow.xposed.hook.HookSwipeConstants.MINI_LAUNCH_DEBOUNCE_MS
 import io.relimus.zflow.xposed.hook.HookSwipeConstants.INIT_DEDUPLICATION_MS
 import io.relimus.zflow.xposed.hook.HookSwipeConstants.UPDATE_DEDUPLICATION_MS
 import io.relimus.zflow.xposed.hook.HookSwipeConstants.UPDATE_HEARTBEAT_INTERVAL_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.PROGRESS_SHOW_THRESHOLD
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.PROGRESS_HIDE_THRESHOLD
 import io.relimus.zflow.xposed.hook.HookSwipeConstants.RADIAL_ARMED_TIMEOUT_MS
 import io.relimus.zflow.xposed.hook.HookSwipeConstants.RADIAL_REVEALED_TIMEOUT_MS
 import io.relimus.zflow.xposed.hook.HookSwipeConstants.FLAG_CACHE_TTL_MS
@@ -53,8 +55,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object HookSwipeGesture {
 
-    private const val PROGRESS_SHOW_THRESHOLD = 3f
-    private const val PROGRESS_HIDE_THRESHOLD = 2f
 
 
     /**
@@ -790,7 +790,7 @@ object HookSwipeGesture {
                                 return
                             }
 
-                            handleUpdateSysUiFlags(
+                            updateFlowCoordinator.handleUpdateSysUiFlags(
                                 handler = handler,
                                 progress = progress
                             )
@@ -1028,242 +1028,7 @@ object HookSwipeGesture {
         return progressGate.shouldProcess(handler, progress, now)
     }
 
-    private fun handleUpdateSysUiFlags(
-        handler: Any,
-        progress: Float
-    ) {
-        /*
-         * 二次保护：非当前活动 Handler 不允许修改全局手势和提示框状态。
-         */
-        if (!io.relimus.zflow.gesture.SwipeProgressRules.allowsUpdate(activeGestureHandler, handler)) {
-            return
-        }
 
-        updateCallbackCount += 1L
-
-        val now =
-            SystemClock.uptimeMillis()
-
-        val observation = progressGate.observe(
-            handler = handler,
-            progress = progress,
-            now = now,
-            heartbeatIntervalMs = UPDATE_HEARTBEAT_INTERVAL_MS,
-        )
-
-        if (observation.handlerChanged) {
-            lastProgressZoneHandler = handler
-            lastProgressZone = SwipeProgressZone.UNKNOWN
-        }
-
-        val zone = observation.zone
-
-        if (observation.zoneChanged) {
-            debugLog(
-                "PROGRESS_ZONE " +
-                    "$lastProgressZone->$zone " +
-                    "progress=$progress " +
-                    "handler=${identity(handler)} " +
-                    "isActiveHandler=true " +
-                    stateSnapshot()
-            )
-
-            lastProgressZone = zone
-            lastUpdateHeartbeatTime = now
-        } else if (observation.heartbeatDue) {
-            lastUpdateHeartbeatTime = now
-
-            debugLog(
-                "UPDATE_HEARTBEAT " +
-                    "progress=$progress " +
-                    "zone=$zone " +
-                    "callbackCount=$updateCallbackCount " +
-                    "handler=${identity(handler)} " +
-                    "isActiveHandler=true " +
-                    stateSnapshot()
-            )
-        }
-
-        if (!progress.isFinite()) {
-            return
-        }
-
-        /*
-         * 轮盘手势进行中不再显示落点提示：
-         * 两套浮层同时出现会让用户不知道松手会发生什么。
-         */
-        if (radialUsedThisGesture || radialGate.isActive) {
-            if (hintView != null) {
-                hintPresenter.removeHint(immediate = true, reason = "radialActive")
-            }
-            return
-        }
-
-        val existingHint =
-            hintView
-
-        if (
-            existingHint != null &&
-            !existingHint.isAttachedToWindow
-        ) {
-            debugLog(
-                "DETACHED_HINT_DETECTED " +
-                    "view=${identity(existingHint)}"
-            )
-
-            existingHint.animate().cancel()
-
-            if (hintView === existingHint) {
-                hintView = null
-            }
-
-            dropTargetShowing = false
-        }
-
-        val hintShowing =
-            hintView?.isAttachedToWindow == true
-
-        // 进度分区 → 提示框动作的规则在 gesture-core 的 SwipeProgressRules 里。
-        when (io.relimus.zflow.gesture.SwipeProgressRules.action(
-            progress = progress,
-            hideThreshold = PROGRESS_HIDE_THRESHOLD,
-            showThreshold = PROGRESS_SHOW_THRESHOLD,
-            hintDismissed = hintDismissed,
-            gestureArmed = gestureArmed,
-            zone = zone,
-        )) {
-            io.relimus.zflow.gesture.SwipeProgressAction.RESET_AND_REMOVE_HINT -> {
-                hintDismissed = false
-                gestureArmed = true
-                releaseInDropTarget = false
-
-                /*
-                 * 只处理活动提示框，不重复处理已经消失中的 View。
-                 */
-                if (hintView != null) {
-                    hintPresenter.removeHint(
-                        immediate = false,
-                        reason = "progressLow"
-                    )
-                }
-
-                return
-            }
-
-            io.relimus.zflow.gesture.SwipeProgressAction.NOTHING -> return
-
-            io.relimus.zflow.gesture.SwipeProgressAction.BLOCKED_BY_STATE -> {
-                debugLog(
-                    "SHOW_BLOCKED_BY_STATE " +
-                        "progress=$progress " +
-                        stateSnapshot()
-                )
-                return
-            }
-
-            io.relimus.zflow.gesture.SwipeProgressAction.SHOW_HINT -> Unit
-        }
-
-        val task =
-            getRunningTask(handler)
-
-        if (task == null) {
-            debugLog(
-                "SHOW_BLOCKED_NO_TASK " +
-                    "handler=${identity(handler)} " +
-                    "progress=$progress"
-            )
-
-            if (hintShowing) {
-                hintPresenter.removeHint(
-                    immediate = false,
-                    reason = "noTask"
-                )
-            }
-
-            return
-        }
-
-        val topComponent =
-            runCatching {
-                XposedHelpers.callMethod(
-                    task,
-                    "getTopComponent"
-                ).cast<ComponentName?>()
-            }.getOrNull()
-
-        val userId =
-            runCatching {
-                val key =
-                    XposedHelpers.getObjectField(
-                        task,
-                        "key"
-                    )
-
-                XposedHelpers.getIntField(
-                    key,
-                    "userId"
-                )
-            }.getOrDefault(0)
-
-        val recentsView =
-            ObjectUtil.getObjectUntilSuperclass(
-                handler,
-                "mRecentsView"
-            )
-
-        val context =
-            recentsView?.let {
-                XposedHelpers.callMethod(
-                    it,
-                    "getContext"
-                ) as? Context
-            }
-
-        if (
-            recentsView == null ||
-            context == null
-        ) {
-            debugLog(
-                "SHOW_BLOCKED_NO_RECENTS_CONTEXT " +
-                    "handler=${identity(handler)}"
-            )
-            return
-        }
-
-        if (
-            isBlacklisted(
-                context = context,
-                componentName = topComponent,
-                userId = userId
-            )
-        ) {
-            if (hintShowing) {
-                hintPresenter.removeHint(
-                    immediate = false,
-                    reason = "blacklisted"
-                )
-            }
-
-            return
-        }
-
-        if (
-            hintView?.isAttachedToWindow ==
-            true
-        ) {
-            return
-        }
-
-        debugLog(
-            "SHOW_REQUEST " +
-                "handler=${identity(handler)} " +
-                "progress=$progress " +
-                "component=$topComponent"
-        )
-
-        hintPresenter.showHint(handler)
-    }
 
 
 
@@ -1355,6 +1120,58 @@ object HookSwipeGesture {
     }
 
     private val gestureEndCoordinator = GestureEndCoordinator(gestureEndHost)
+
+    /** updateSysUiFlags 回调的流程协调在 UpdateFlowCoordinator。 */
+    private val updateFlowHost: UpdateFlowCoordinator.Host = object : UpdateFlowCoordinator.Host {
+        override var activeGestureHandler: Any?
+            get() = this@HookSwipeGesture.activeGestureHandler
+            set(value) { this@HookSwipeGesture.activeGestureHandler = value }
+        override var updateCallbackCount: Long
+            get() = this@HookSwipeGesture.updateCallbackCount
+            set(value) { this@HookSwipeGesture.updateCallbackCount = value }
+        override val progressGate: io.relimus.zflow.gesture.SwipeProgressGate
+            get() = this@HookSwipeGesture.progressGate
+        override var lastProgressZone: SwipeProgressZone
+            get() = this@HookSwipeGesture.lastProgressZone
+            set(value) { this@HookSwipeGesture.lastProgressZone = value }
+        override var lastProgressZoneHandler: Any?
+            get() = this@HookSwipeGesture.lastProgressZoneHandler
+            set(value) { this@HookSwipeGesture.lastProgressZoneHandler = value }
+        override var lastUpdateHeartbeatTime: Long
+            get() = this@HookSwipeGesture.lastUpdateHeartbeatTime
+            set(value) { this@HookSwipeGesture.lastUpdateHeartbeatTime = value }
+        override var hintView: View?
+            get() = this@HookSwipeGesture.hintView
+            set(value) { this@HookSwipeGesture.hintView = value }
+        override var hintDismissed: Boolean
+            get() = this@HookSwipeGesture.hintDismissed
+            set(value) { this@HookSwipeGesture.hintDismissed = value }
+        override var gestureArmed: Boolean
+            get() = this@HookSwipeGesture.gestureArmed
+            set(value) { this@HookSwipeGesture.gestureArmed = value }
+        override var releaseInDropTarget: Boolean
+            get() = this@HookSwipeGesture.releaseInDropTarget
+            set(value) { this@HookSwipeGesture.releaseInDropTarget = value }
+        override var dropTargetShowing: Boolean
+            get() = this@HookSwipeGesture.dropTargetShowing
+            set(value) { this@HookSwipeGesture.dropTargetShowing = value }
+        override var radialUsedThisGesture: Boolean
+            get() = this@HookSwipeGesture.radialUsedThisGesture
+            set(value) { this@HookSwipeGesture.radialUsedThisGesture = value }
+        override val radialGate: io.relimus.zflow.gesture.radial.RadialGestureGate
+            get() = this@HookSwipeGesture.radialGate
+        override val hintPresenter: HintPresenter
+            get() = this@HookSwipeGesture.hintPresenter
+
+        override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
+        override fun identity(value: Any?): String = this@HookSwipeGesture.identity(value)
+        override fun stateSnapshot(): String = this@HookSwipeGesture.stateSnapshot()
+        override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
+        override fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean =
+            this@HookSwipeGesture.isBlacklisted(context, componentName, userId)
+    }
+
+    private val updateFlowCoordinator = UpdateFlowCoordinator(updateFlowHost)
 
     /**
      * 触摸输入入口 Hook。

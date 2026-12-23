@@ -35,6 +35,12 @@ internal object HookSwipeConstants {
     /** 进度心跳间隔（毫秒）。 */
     const val UPDATE_HEARTBEAT_INTERVAL_MS = 3_000L
 
+    /** 上滑进度显示落点提示的阈值（与 SwipeProgressGate 的分区阈值一致）。 */
+    const val PROGRESS_SHOW_THRESHOLD = 3f
+
+    /** 低于该阈值视为「已收回」，收起提示框并重置提交标记。 */
+    const val PROGRESS_HIDE_THRESHOLD = 2f
+
     /** 同一次上滑的重复启动去重窗口（毫秒），与 taskId 无关。 */
     const val MINI_LAUNCH_DEBOUNCE_MS = 1_000L
 
