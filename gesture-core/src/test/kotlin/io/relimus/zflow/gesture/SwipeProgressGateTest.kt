@@ -50,6 +50,30 @@ class SwipeProgressGateTest {
     }
 
     @Test
+    fun progressActionsMatchTheThreeBranches() {
+        val g = gate()
+        fun action(progress: Float, dismissed: Boolean = false, armed: Boolean = true) =
+            SwipeProgressRules.action(progress, 2f, 3f, dismissed, armed, g.zone(progress))
+
+        assertEquals(SwipeProgressAction.RESET_AND_REMOVE_HINT, action(0f))
+        assertEquals(SwipeProgressAction.RESET_AND_REMOVE_HINT, action(1.5f))
+        assertEquals("中间区间不动", SwipeProgressAction.NOTHING, action(2.5f))
+        assertEquals(SwipeProgressAction.SHOW_HINT, action(3.5f))
+        assertEquals("已忽略则挡住", SwipeProgressAction.BLOCKED_BY_STATE, action(3.5f, dismissed = true))
+        assertEquals("未武装则挡住", SwipeProgressAction.BLOCKED_BY_STATE, action(3.5f, armed = false))
+        assertEquals("NaN 归 UNKNOWN，走重置分支", SwipeProgressAction.RESET_AND_REMOVE_HINT, action(Float.NaN))
+    }
+
+    @Test
+    fun onlyActiveHandlerMayUpdate() {
+        val a = Any()
+        val b = Any()
+        assertTrue(SwipeProgressRules.allowsUpdate(a, a))
+        assertFalse(SwipeProgressRules.allowsUpdate(a, b))
+        assertFalse("没有活动 handler 时谁都不许", SwipeProgressRules.allowsUpdate(null, a))
+    }
+
+    @Test
     fun resetForgetsHandlerHistory() {
         val g = gate()
         val handler = Any()

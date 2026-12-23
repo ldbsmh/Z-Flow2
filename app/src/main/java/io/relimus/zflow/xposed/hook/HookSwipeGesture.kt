@@ -1023,7 +1023,7 @@ object HookSwipeGesture {
         /*
          * 二次保护：非当前活动 Handler 不允许修改全局手势和提示框状态。
          */
-        if (activeGestureHandler !== handler) {
+        if (!io.relimus.zflow.gesture.SwipeProgressRules.allowsUpdate(activeGestureHandler, handler)) {
             return
         }
 
@@ -1108,44 +1108,45 @@ object HookSwipeGesture {
         val hintShowing =
             hintView?.isAttachedToWindow == true
 
-        if (
-            progress <
-            PROGRESS_HIDE_THRESHOLD
-        ) {
-            hintDismissed = false
-            gestureArmed = true
-            releaseInDropTarget = false
+        // 进度分区 → 提示框动作的规则在 gesture-core 的 SwipeProgressRules 里。
+        when (io.relimus.zflow.gesture.SwipeProgressRules.action(
+            progress = progress,
+            hideThreshold = PROGRESS_HIDE_THRESHOLD,
+            showThreshold = PROGRESS_SHOW_THRESHOLD,
+            hintDismissed = hintDismissed,
+            gestureArmed = gestureArmed,
+            zone = zone,
+        )) {
+            io.relimus.zflow.gesture.SwipeProgressAction.RESET_AND_REMOVE_HINT -> {
+                hintDismissed = false
+                gestureArmed = true
+                releaseInDropTarget = false
 
-            /*
-             * 只处理活动提示框，不重复处理已经消失中的 View。
-             */
-            if (hintView != null) {
-                removeHint(
-                    immediate = false,
-                    reason = "progressLow"
-                )
+                /*
+                 * 只处理活动提示框，不重复处理已经消失中的 View。
+                 */
+                if (hintView != null) {
+                    removeHint(
+                        immediate = false,
+                        reason = "progressLow"
+                    )
+                }
+
+                return
             }
 
-            return
-        }
+            io.relimus.zflow.gesture.SwipeProgressAction.NOTHING -> return
 
-        if (
-            progress <
-            PROGRESS_SHOW_THRESHOLD
-        ) {
-            return
-        }
+            io.relimus.zflow.gesture.SwipeProgressAction.BLOCKED_BY_STATE -> {
+                debugLog(
+                    "SHOW_BLOCKED_BY_STATE " +
+                        "progress=$progress " +
+                        stateSnapshot()
+                )
+                return
+            }
 
-        if (
-            hintDismissed ||
-            !gestureArmed
-        ) {
-            debugLog(
-                "SHOW_BLOCKED_BY_STATE " +
-                    "progress=$progress " +
-                    stateSnapshot()
-            )
-            return
+            io.relimus.zflow.gesture.SwipeProgressAction.SHOW_HINT -> Unit
         }
 
         val task =

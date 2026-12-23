@@ -78,6 +78,43 @@ object WindowEngineSettings {
     )
 
     /**
+     * 一份不可变设置快照：实现 `BackendSettings` 端口，供需要只读设置值的调用方使用
+     * （不直接暴露 `Config` / `SharedPreferences`）。
+     */
+    data class Snapshot(
+        val autoMinimize: Boolean,
+        val endOnCloseValue: Boolean,
+        val keepEdgeAwakeValue: Boolean,
+        val doubleCloseValue: Boolean,
+        val hideRecentsValue: Boolean,
+        val landscapeShare: Boolean,
+        val dock: Int,
+    ) : io.relimus.zflow.contracts.BackendSettings {
+        override fun autoMinimizeOnOpen(): Boolean = autoMinimize
+        override fun endOnClose(): Boolean = endOnCloseValue
+        override fun keepEdgeAwake(): Boolean = keepEdgeAwakeValue
+        override fun doubleClose(): Boolean = doubleCloseValue
+        override fun hideRecents(): Boolean = hideRecentsValue
+        override fun landscapeShareWindow(): Boolean = landscapeShare
+        override fun dockStyle(): Int = dock
+    }
+
+    /** 从 app_settings 读一份快照（缺省值与 EngineKeys 一致）；不读 corner 偏好、不落盘。 */
+    fun snapshot(context: Context): Snapshot {
+        val settings = appSettings(context)
+        return Snapshot(
+            autoMinimize = settings.getBoolean(KEY_AUTO_MINIMIZE, EngineKeys.AUTO_MINIMIZE_ON_OPEN_DEFAULT),
+            endOnCloseValue = settings.getBoolean(KEY_END_ON_CLOSE, EngineKeys.END_ON_CLOSE_DEFAULT),
+            keepEdgeAwakeValue = settings.getBoolean(KEY_KEEP_EDGE_AWAKE, EngineKeys.KEEP_EDGE_AWAKE_DEFAULT),
+            doubleCloseValue = settings.getBoolean(KEY_DOUBLE_CLOSE, EngineKeys.DOUBLE_CLOSE_DEFAULT),
+            hideRecentsValue = settings.getBoolean(KEY_HIDE_WINDOW_RECENTS, EngineKeys.HIDE_RECENTS_DEFAULT),
+            landscapeShare = settings.getBoolean(KEY_LANDSCAPE_SHARE, EngineKeys.LANDSCAPE_SHARE_WINDOW_DEFAULT),
+            dock = settings.getInt(KEY_DOCK_STYLE, EngineKeys.DOCK_STYLE_DEFAULT)
+                .coerceIn(EngineKeys.DOCK_STYLE_MIN, EngineKeys.DOCK_STYLE_MAX),
+        )
+    }
+
+    /**
      * 把 6 个开关 + 1 个数值项镜像到 `corner`，然后让 SystemUI 重读快照。
      *
      * 用 `apply()` 而不是 `commit()`：`ConfigProvider` 就运行在本进程，

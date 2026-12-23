@@ -55,3 +55,34 @@ class SwipeProgressGate(
         lastBits.clear()
     }
 }
+
+/**
+ * 进度驱动的提示框动作（纯规则）。
+ *
+ * 对应 hook 里 `handleUpdateSysUiFlags` 的三个分支：
+ * - 低于隐藏阈值：重置「已忽略 / 已触发撤销」，并收起提示框；
+ * - 还没到展示阈值：什么都不做；
+ * - 到了展示阈值但要被 `hintDismissed` / `!gestureArmed` 挡住：记一条 `SHOW_BLOCKED_BY_STATE`。
+ */
+enum class SwipeProgressAction { RESET_AND_REMOVE_HINT, NOTHING, BLOCKED_BY_STATE, SHOW_HINT }
+
+object SwipeProgressRules {
+
+    fun action(
+        progress: Float,
+        hideThreshold: Float,
+        showThreshold: Float,
+        hintDismissed: Boolean,
+        gestureArmed: Boolean,
+        zone: SwipeProgressZone,
+    ): SwipeProgressAction = when (zone) {
+        SwipeProgressZone.UNKNOWN, SwipeProgressZone.LOW -> SwipeProgressAction.RESET_AND_REMOVE_HINT
+        SwipeProgressZone.MIDDLE -> SwipeProgressAction.NOTHING
+        SwipeProgressZone.HIGH ->
+            if (hintDismissed || !gestureArmed) SwipeProgressAction.BLOCKED_BY_STATE
+            else SwipeProgressAction.SHOW_HINT
+    }
+
+    /** 非活动 handler 不允许修改全局手势状态与提示框状态。 */
+    fun allowsUpdate(activeHandler: Any?, handler: Any): Boolean = activeHandler === handler
+}

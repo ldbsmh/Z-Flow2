@@ -61,11 +61,11 @@ object NcWindowBackend : WindowBackend {
     }
 
     /**
-     * 引擎设置端口：宿主设置快照（现在是镜像偏好，见 WindowEngineSettings）。
-     * 契约上只暴露只读布尔/整型，调用方不需要知道背后是 SharedPreferences。
+     * 引擎设置端口：从 app_settings 读一份不可变快照（见 WindowEngineSettings.snapshot）。
+     * 契约上只暴露只读布尔/整型；调用方不需要知道背后是 SharedPreferences 或 corner 偏好。
      */
     fun settings(context: Context): BackendSettings =
-        dev.local.sunwindowdemo.HostSettings(dev.local.sunwindowdemo.Config(context))
+        io.relimus.zflow.providers.WindowEngineSettings.snapshot(context)
 
     private fun log(request: LaunchRequest, result: OpenResult) {
         XLog.i("$TAG: ${request.source} pkg=${request.packageName} task=${request.taskId} mini=${request.isMini} -> $result")
