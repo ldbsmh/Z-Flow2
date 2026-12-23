@@ -82,11 +82,7 @@ public class WindowPolicyTest {
     }
 
     @Test
-    public void ownedLaunchAndSameWindowCaller() {
-        assertTrue(WindowPolicy.ownedLaunch(10123, 10123, 0, 0, true, true));
-        assertFalse("系统调用方不是应用", WindowPolicy.ownedLaunch(10123, 1000, 0, 0, true, true));
-        assertFalse("UID 不同", WindowPolicy.ownedLaunch(10123, 10124, 0, 0, true, true));
-        assertFalse("显示器不可用", WindowPolicy.ownedLaunch(10123, 10123, 0, 0, false, true));
+    public void sameWindowCaller() {
         assertTrue(WindowPolicy.sameWindowCaller(10123, 10123, 10123, "com.a", "com.a"));
         assertTrue("realCallingUid 未知时放行", WindowPolicy.sameWindowCaller(10123, -1, 10123, "com.a", "com.a"));
         assertFalse("realCallingUid 不同", WindowPolicy.sameWindowCaller(10123, 1000, 10123, "com.a", "com.a"));

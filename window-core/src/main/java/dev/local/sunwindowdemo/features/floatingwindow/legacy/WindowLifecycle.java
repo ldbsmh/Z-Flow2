@@ -43,8 +43,8 @@ public final class WindowLifecycle {
     public static boolean resumeCandidate(Resume f){return f.visible&&!f.restoring&&!f.closing&&!f.fullscreen&&!f.parked&&!f.priority;}
     public record Top(boolean present,boolean finishing,boolean visible,boolean attached,int visibility) {}
     public static boolean retainTop(Top f){return f.present&&!f.finishing&&f.visible&&f.attached&&f.visibility==0;}
-    public static boolean resumeMini(boolean installed,boolean visible,String form,boolean transitioning,boolean backRequested,boolean pendingStart){
-        return installed&&visible&&"mini".equals(form)&&!transitioning&&!backRequested&&!pendingStart;
+    public static boolean resumeMini(boolean installed,boolean visible,String form,boolean transitioning,boolean backRequested){
+        return installed&&visible&&"mini".equals(form)&&!transitioning&&!backRequested;
     }
     public static boolean resumableState(String state){
         return "PAUSED".equals(state)||"STARTED".equals(state)||"STOPPED".equals(state)||"STOPPING".equals(state);

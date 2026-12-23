@@ -99,7 +99,6 @@ final class FrameworkAccess {
         Class<?> transitionInfo=Class.forName("android.window.TransitionInfo",false,loader);
         noAnimationFlag=field(transitionInfo,"FLAG_NO_ANIMATION").getInt(null);
         if(noAnimationFlag!=262144)throw new IllegalStateException("unexpected no-animation flag");
-        method(transition,"onTransactionReady",int.class,SurfaceControl.Transaction.class);
         method(transition,"buildFinishTransaction",SurfaceControl.Transaction.class,transitionInfo,
             java.lang.reflect.Array.newInstance(dc,0).getClass());
         for(String name:new String[]{"mTargets","mChanges","mStartTransaction"})field(transition,name);

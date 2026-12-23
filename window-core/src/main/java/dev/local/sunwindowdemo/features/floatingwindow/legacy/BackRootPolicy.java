@@ -21,7 +21,6 @@ public final class BackRootPolicy {
      * @param parked          已停泊
      * @param prioritySuspended 优先级挂起
      * @param screenSuspended 息屏挂起
-     * @param pendingStart    有未完成的启动
      * @param frame           当前形态（normal / mini / …）
      * @param leaseAlive      控制进程租约仍存活
      * @param keyguardLocked  锁屏
@@ -30,7 +29,7 @@ public final class BackRootPolicy {
      */
     public record Facts(boolean activeSession, boolean sameSession, boolean recovering, boolean restoring,
             boolean closing, boolean transitioning, boolean fullTransition, boolean parked,
-            boolean prioritySuspended, boolean screenSuspended, boolean pendingStart, String frame,
+            boolean prioritySuspended, boolean screenSuspended, String frame,
             boolean leaseAlive, boolean keyguardLocked, boolean interactive, boolean returnTargetMissing) {}
 
     private BackRootPolicy() {}
@@ -39,7 +38,7 @@ public final class BackRootPolicy {
     public static boolean eligible(Facts f) {
         if (!f.activeSession() || !f.sameSession()) return false;
         if (f.recovering() || f.restoring() || f.closing() || f.transitioning() || f.fullTransition()) return false;
-        if (f.parked() || f.prioritySuspended() || f.screenSuspended() || f.pendingStart()) return false;
+        if (f.parked() || f.prioritySuspended() || f.screenSuspended()) return false;
         if (!"normal".equals(f.frame())) return false;
         if (!f.leaseAlive() || f.keyguardLocked() || !f.interactive()) return false;
         if (f.returnTargetMissing()) return false;

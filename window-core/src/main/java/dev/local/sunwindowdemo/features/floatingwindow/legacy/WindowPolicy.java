@@ -42,10 +42,6 @@ public final class WindowPolicy {
             boolean sameRotation,boolean dependentChanges,boolean snapshot){
         return liveMini&&!busy&&changeMode==6&&sameGeometry&&sameRotation&&!dependentChanges&&!snapshot;
     }
-    public static boolean ownedLaunch(int targetUid,int ownerUid,int targetUser,int ownerUser,boolean targetDisplayPresent,boolean compatibleDisplay){
-        return ownerUid>=10000&&targetUid==ownerUid&&targetUser==ownerUser
-            &&targetDisplayPresent&&compatibleDisplay;
-    }
     public static boolean sameWindowCaller(int callingUid,int realCallingUid,int ownerUid,String callingPackage,String ownerPackage){
         return ownerUid>=10000&&callingUid==ownerUid&&(realCallingUid<0||realCallingUid==ownerUid)
             &&ownerPackage!=null&&!ownerPackage.isEmpty()&&ownerPackage.equals(callingPackage);

@@ -12,6 +12,12 @@ import java.util.function.Consumer;
 final class ShareWindow {
     // Runs inside system_server; the optional hook preflights this exact API37 member.
     @android.annotation.SuppressLint({"BlockedPrivateApi","SoonBlockedPrivateApi"})
+    static ActivityOptions fullscreenOptions(ActivityOptions original)throws Exception{
+        ActivityOptions copy=original==null?ActivityOptions.makeBasic():(ActivityOptions)
+            ActivityOptions.class.getDeclaredMethod("fromBundle",Bundle.class).invoke(null,original.toBundle());
+        ActivityOptions.class.getDeclaredMethod("setLaunchWindowingMode",int.class).invoke(copy,1);
+        copy.setLaunchBounds(null);return copy;
+    }
     static ActivityOptions launchOptions(ActivityOptions original,Rect bounds)throws Exception{
         ActivityOptions copy=original==null?ActivityOptions.makeBasic():(ActivityOptions)
             ActivityOptions.class.getDeclaredMethod("fromBundle",Bundle.class).invoke(null,original.toBundle());
@@ -35,23 +41,9 @@ final class ShareWindow {
             ||"android.intent.action.INSTALL_PACKAGE".equals(intent.getAction())
             ||"android.content.pm.action.CONFIRM_INSTALL".equals(intent.getAction()));
     }
-    static boolean eligibleIntent(Intent intent,boolean chooser){
-        if(intent==null)return false;
-        // Installers also arrive as VIEW(content://..., APK MIME), not only INSTALL_PACKAGE.
-        if(installerIntent(intent))return false;
-        String action=intent.getAction();
-        if(intent.hasCategory(Intent.CATEGORY_HOME)||Intent.ACTION_CHOOSER.equals(action)
-            ||Intent.ACTION_OPEN_DOCUMENT.equals(action)||Intent.ACTION_OPEN_DOCUMENT_TREE.equals(action)
-            ||Intent.ACTION_CREATE_DOCUMENT.equals(action)||Intent.ACTION_GET_CONTENT.equals(action)
-            ||Intent.ACTION_PICK.equals(action)||Intent.ACTION_PICK_ACTIVITY.equals(action)
-            ||"android.provider.action.PICK_IMAGES".equals(action)
-            ||Intent.ACTION_DIAL.equals(action)||Intent.ACTION_CALL.equals(action)
-            ||"android.intent.action.CALL_EMERGENCY".equals(action)||"android.intent.action.CALL_PRIVILEGED".equals(action)
-            ||"android.content.pm.action.REQUEST_PERMISSIONS".equals(action)
-            ||"android.intent.action.INSTALL_PACKAGE".equals(action)||"android.intent.action.UNINSTALL_PACKAGE".equals(action)
-            ||action!=null&&action.startsWith("android.settings."))return false;
-        String scheme=intent.getData()==null?null:intent.getData().getScheme();
-        return !"tel".equalsIgnoreCase(scheme)&&!"voicemail".equalsIgnoreCase(scheme);
+    static boolean eligibleIntent(Intent intent){
+        if(intent==null||installerIntent(intent)||intent.hasCategory(Intent.CATEGORY_HOME))return false;
+        return Intent.ACTION_SEND.equals(intent.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction());
     }
     static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log){
         java.util.List<XposedInterface.HookHandle> handles=new java.util.ArrayList<>();
@@ -81,10 +73,10 @@ final class ShareWindow {
             Method launchParams=a.method(starter,"computeLaunchParams",a.activity,a.activity,a.task);
             handles.add(module.hook(launchParams).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
                 try{
-                    ActivityOptions kept=engine.ownedLaunchOptions(chain.getArg(0),chain.getArg(1),chain.getArg(2),
+                    ActivityOptions kept=engine.nativeLinkOptions(chain.getArg(0),chain.getArg(1),chain.getArg(2),
                         (ActivityOptions)optionsField.get(chain.getThisObject()));
                     if(kept!=null)optionsField.set(chain.getThisObject(),kept);
-                }catch(Exception error){log.accept("OWNED_LAUNCH_NATIVE "+FrameworkAccess.reason(error));}
+                }catch(Exception error){log.accept("NATIVE_LINK_OPTIONS_FAILED "+FrameworkAccess.reason(error));}
                 return chain.proceed();
             }));
             if(method.getReturnType()!=int.class)throw new NoSuchMethodException("share start result");

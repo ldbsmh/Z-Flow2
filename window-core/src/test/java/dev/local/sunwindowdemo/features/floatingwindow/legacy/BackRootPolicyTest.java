@@ -8,7 +8,7 @@ public class BackRootPolicyTest {
 
     private static BackRootPolicy.Facts ok() {
         return new BackRootPolicy.Facts(true, true, false, false, false, false, false, false,
-                false, false, false, "normal", true, false, true, false);
+                false, false, "normal", true, false, true, false);
     }
 
     @Test
@@ -20,31 +20,31 @@ public class BackRootPolicyTest {
     public void withoutSessionOrChangedSessionRejected() {
         var f = ok();
         assertFalse(BackRootPolicy.eligible(new BackRootPolicy.Facts(false, true, false, false, false, false,
-                false, false, false, false, false, "normal", true, false, true, false)));
+                false, false, false, false, "normal", true, false, true, false)));
         assertFalse(BackRootPolicy.eligible(new BackRootPolicy.Facts(true, false, false, false, false, false,
-                false, false, false, false, false, "normal", true, false, true, false)));
+                false, false, false, false, "normal", true, false, true, false)));
     }
 
     @Test
     public void busyOrHiddenStatesRejected() {
-        for (int i : new int[]{2, 3, 4, 5, 6, 7, 8, 9, 10}) {
+        for (int i : new int[]{2, 3, 4, 5, 6, 7, 8, 9}) {
             assertFalse("状态位 " + i + " 为真应拒绝", BackRootPolicy.eligible(withBit(i)));
         }
     }
 
     private static BackRootPolicy.Facts withBit(int index) {
         boolean[] b = new boolean[16];
-        b[0] = true; b[1] = true; b[12] = true; b[14] = true; // active/same/leaseAlive/interactive
+        b[0] = true; b[1] = true; b[11] = true; b[13] = true; // active/same/leaseAlive/interactive
         b[index] = true;
         return new BackRootPolicy.Facts(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-                b[8], b[9], b[10], "normal", b[12], b[13], b[14], b[15]);
+                b[8], b[9], "normal", b[11], b[12], b[13], b[14]);
     }
 
     @Test
     public void onlyNormalFrameQualifies() {
         for (String frame : new String[]{"mini", "full", "closed", null}) {
             BackRootPolicy.Facts f = new BackRootPolicy.Facts(true, true, false, false, false, false, false,
-                    false, false, false, false, frame, true, false, true, false);
+                    false, false, false, frame, true, false, true, false);
             assertFalse("形态 " + frame + " 不拦截", BackRootPolicy.eligible(f));
         }
     }
@@ -52,9 +52,9 @@ public class BackRootPolicyTest {
     @Test
     public void lockScreenOrScreenOffRejected() {
         assertFalse(BackRootPolicy.eligible(new BackRootPolicy.Facts(true, true, false, false, false, false,
-                false, false, false, false, false, "normal", true, true, true, false)));
+                false, false, false, false, "normal", true, true, true, false)));
         assertFalse(BackRootPolicy.eligible(new BackRootPolicy.Facts(true, true, false, false, false, false,
-                false, false, false, false, false, "normal", true, false, false, false)));
+                false, false, false, false, "normal", true, false, false, false)));
     }
 
     @Test

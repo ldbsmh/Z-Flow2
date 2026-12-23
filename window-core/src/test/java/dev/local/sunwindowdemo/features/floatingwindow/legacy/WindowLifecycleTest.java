@@ -86,8 +86,8 @@ public class WindowLifecycleTest {
         assertFalse("停泊不恢复", WindowLifecycle.resumeCandidate(new WindowLifecycle.Resume(true, false, false, false, true, false)));
         assertTrue(WindowLifecycle.retainTop(new WindowLifecycle.Top(true, false, true, true, 0)));
         assertFalse(WindowLifecycle.retainTop(new WindowLifecycle.Top(true, true, true, true, 0)));
-        assertTrue(WindowLifecycle.resumeMini(true, true, "mini", false, false, false));
-        assertFalse(WindowLifecycle.resumeMini(true, true, "mini", true, false, false));
+        assertTrue(WindowLifecycle.resumeMini(true, true, "mini", false, false));
+        assertFalse(WindowLifecycle.resumeMini(true, true, "mini", true, false));
         assertTrue(WindowLifecycle.resumableState("PAUSED"));
         assertFalse(WindowLifecycle.resumableState("DESTROYED"));
     }

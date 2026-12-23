@@ -100,7 +100,7 @@ NC 的角落扇形菜单已删，斜滑菜单由 Z-Flow 自己的轮盘承担：
 | `nc_keep_edge_awake` | `keepEdgeAwake` | 关 | 贴边迷你窗保活应用进程 |
 | `nc_double_close` | `doubleClose` | 关 | 双击空白处才关闭（默认单击） |
 | `nc_hide_window_recents` | `hideRecents` | 关 | 小窗任务不进最近任务（与「隐藏 Z-Flow 自己」是两回事） |
-| `nc_landscape_share_window` | `landscapeShareWindow` | 开 | 横屏下分享目标以窗口打开 |
+| `nc_landscape_share_window` | `landscapeShareWindow` | 开 | 实际分享（SEND / SEND_MULTIPLE）目标以窗口打开，不接管普通链接 |
 
 小窗黑名单（Room）由 Z-Flow 侧 `isBlacklistedOrBlock()` 拦在开窗前。
 
