@@ -2,11 +2,6 @@ package io.relimus.zflow.xposed.hook
 
 import android.content.ComponentName
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -183,11 +178,8 @@ object HookSwipeGesture {
         launchWindowMs = MINI_LAUNCH_DEBOUNCE_MS,
     )
 
-    private enum class GestureDisplayMode {
-        NONE,
-        PORTRAIT,
-        LANDSCAPE
-    }
+    /** 展示形态枚举定义在 HintPresenter；hook 内沿用旧名。 */
+    private typealias GestureDisplayMode = HintPresenter.GestureDisplayMode
 
     private var gestureDisplayMode: GestureDisplayMode
         get() = GestureDisplayMode.valueOf(hintState.displayMode())
@@ -995,7 +987,7 @@ object HookSwipeGesture {
         lastProgressZoneHandler = handler  // 重置关联
         progressGate.reset(handler)
 
-        removeHint(
+        hintPresenter.removeHint(
             immediate = true,
             reason = "beginGesture"
         )
@@ -1097,7 +1089,7 @@ object HookSwipeGesture {
          */
         if (radialUsedThisGesture || radialGate.isActive) {
             if (hintView != null) {
-                removeHint(immediate = true, reason = "radialActive")
+                hintPresenter.removeHint(immediate = true, reason = "radialActive")
             }
             return
         }
@@ -1144,7 +1136,7 @@ object HookSwipeGesture {
                  * 只处理活动提示框，不重复处理已经消失中的 View。
                  */
                 if (hintView != null) {
-                    removeHint(
+                    hintPresenter.removeHint(
                         immediate = false,
                         reason = "progressLow"
                     )
@@ -1178,7 +1170,7 @@ object HookSwipeGesture {
             )
 
             if (hintShowing) {
-                removeHint(
+                hintPresenter.removeHint(
                     immediate = false,
                     reason = "noTask"
                 )
@@ -1242,7 +1234,7 @@ object HookSwipeGesture {
             )
         ) {
             if (hintShowing) {
-                removeHint(
+                hintPresenter.removeHint(
                     immediate = false,
                     reason = "blacklisted"
                 )
@@ -1265,7 +1257,7 @@ object HookSwipeGesture {
                 "component=$topComponent"
         )
 
-        showHint(handler)
+        hintPresenter.showHint(handler)
     }
 
     private fun handleGestureEnd(
@@ -1291,7 +1283,7 @@ object HookSwipeGesture {
             releaseInDropTarget = false
             hintDismissed = true
             gestureArmed = false
-            removeHint(immediate = true, reason = "radialConsumed")
+            hintPresenter.removeHint(immediate = true, reason = "radialConsumed")
             if (launched) {
                 runCatching {
                     XposedHelpers.callMethod(gestureState, "setEndTarget", homeTarget)
@@ -1359,7 +1351,7 @@ object HookSwipeGesture {
         releaseInDropTarget = false
         hintCommittedThisGesture = false
 
-        removeHint(
+        hintPresenter.removeHint(
             immediate = true,
             reason = "gestureEnd"
         )
@@ -1441,416 +1433,51 @@ object HookSwipeGesture {
         )
     }
 
-    private fun showHint(handler: Any) {
-        try {
-            showHintInternal(handler)
-        } catch (throwable: Throwable) {
-            recoverFromGestureFailure()
+    /** 提示框的展示/收起/定位逻辑已搬到 HintPresenter；这里只保留一个实例。 */
+    private val presenterHost: HintPresenter.Host = object : HintPresenter.Host {
+        override var hintView: View?
+            get() = this@HookSwipeGesture.hintView
+            set(value) { this@HookSwipeGesture.hintView = value }
 
-            reportUnavailable(
-                operation = "showHint",
-                throwable = throwable
-            )
-        }
+        override var dismissingHintView: View?
+            get() = this@HookSwipeGesture.dismissingHintView
+            set(value) { this@HookSwipeGesture.dismissingHintView = value }
+
+        override val hintState: io.relimus.zflow.core.HintState
+            get() = this@HookSwipeGesture.hintState
+
+        override var dropTargetShowing: Boolean
+            get() = this@HookSwipeGesture.dropTargetShowing
+            set(value) { this@HookSwipeGesture.dropTargetShowing = value }
+
+        override var gestureDisplayMode: HintPresenter.GestureDisplayMode
+            get() = HintPresenter.GestureDisplayMode.valueOf(this@HookSwipeGesture.gestureDisplayMode.name)
+            set(value) { this@HookSwipeGesture.gestureDisplayMode = GestureDisplayMode.valueOf(value.name) }
+
+        override var hintCommittedThisGesture: Boolean
+            get() = this@HookSwipeGesture.hintCommittedThisGesture
+            set(value) { this@HookSwipeGesture.hintCommittedThisGesture = value }
+
+        override var radialParentRef: java.lang.ref.WeakReference<ViewGroup>?
+            get() = this@HookSwipeGesture.radialParentRef
+            set(value) { this@HookSwipeGesture.radialParentRef = value }
+
+        override val hintAnimDurationMs: Long
+            get() = HINT_ANIM_DURATION
+
+        override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
+        override fun miniLog(message: String) = this@HookSwipeGesture.miniLog(message)
+        override fun reportUnavailable(operation: String, throwable: Throwable) =
+            this@HookSwipeGesture.reportUnavailable(operation, throwable)
+        override fun recoverFromGestureFailure() = this@HookSwipeGesture.recoverFromGestureFailure()
+        override fun identity(value: Any?): String = this@HookSwipeGesture.identity(value)
+        override fun dp(context: Context, value: Float): Int = io.relimus.zflow.xposed.hook.dp(context, value)
+        override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
+        override fun isInLandscapeAppList(context: Context, packageName: String): Boolean =
+            this@HookSwipeGesture.isInLandscapeAppList(context, packageName)
     }
 
-    private fun showHintInternal(
-        handler: Any
-    ) {
-        val recentsView =
-            ObjectUtil.getObjectUntilSuperclass(
-                handler,
-                "mRecentsView"
-            ).cast<View?>()
-
-        if (recentsView == null) {
-            debugLog(
-                "SHOW_HINT_ABORT_NO_RECENTS_VIEW " +
-                    "handler=${identity(handler)}"
-            )
-            return
-        }
-
-        val parent =
-            (recentsView.rootView as? ViewGroup)
-                ?: recentsView.parent
-                    .cast<ViewGroup?>()
-
-        if (parent == null) {
-            debugLog(
-                "SHOW_HINT_ABORT_NO_PARENT " +
-                    "recents=${identity(recentsView)}"
-            )
-            return
-        }
-
-        // 落点提示能挂上去，说明这个父容器可用：留给轮盘做兜底。
-        radialParentRef = java.lang.ref.WeakReference(parent)
-
-        val context =
-            recentsView.context
-
-        val task =
-            getRunningTask(handler)
-
-        val packageName =
-            task?.let {
-                runCatching {
-                    XposedHelpers.callMethod(
-                        it,
-                        "getTopComponent"
-                    ).cast<ComponentName?>()
-                        ?.packageName
-                }.getOrNull()
-            }
-
-        val landscapeListed =
-            packageName != null &&
-                isInLandscapeAppList(
-                    context = context,
-                    packageName = packageName
-                )
-
-        val requiredMode =
-            if (landscapeListed) {
-                GestureDisplayMode.LANDSCAPE
-            } else {
-                GestureDisplayMode.PORTRAIT
-            }
-
-        debugLog(
-            "SHOW_HINT_MODE " +
-                "package=$packageName " +
-                "landscapeListed=$landscapeListed " +
-                "requiredMode=$requiredMode " +
-                "parent=${identity(parent)} " +
-                "parentSize=${parent.width}x${parent.height}"
-        )
-
-        if (
-            gestureDisplayMode !=
-                GestureDisplayMode.NONE &&
-            gestureDisplayMode !=
-                requiredMode
-        ) {
-            removeHint(
-                immediate = true,
-                reason = "modeChanged"
-            )
-
-            PortraitSwipeGestureHandler.reset()
-            LandscapeSwipeGestureHandler.reset()
-        }
-
-        val existing =
-            hintView
-
-        if (
-            existing != null &&
-            existing.isAttachedToWindow &&
-            existing.parent === parent
-        ) {
-            activateDisplayMode(
-                requiredMode,
-                context
-            )
-
-            gestureDisplayMode =
-                requiredMode
-
-            dropTargetShowing = true
-
-            existing.post {
-                if (
-                    existing.isAttachedToWindow &&
-                    hintView === existing &&
-                    dropTargetShowing
-                ) {
-                    positionCurrentHint(
-                        existing,
-                        parent,
-                        requiredMode
-                    )
-                }
-            }
-
-            return
-        }
-
-        if (existing != null) {
-            existing.animate().cancel()
-
-            (existing.parent as? ViewGroup)
-                ?.removeView(existing)
-
-            if (hintView === existing) {
-                hintView = null
-            }
-        }
-
-        dismissingHintView?.let {
-            it.animate().cancel()
-
-            (it.parent as? ViewGroup)
-                ?.removeView(it)
-        }
-
-        dismissingHintView = null
-
-        val size =
-            dp(context, 72f)
-
-        val target =
-            MiniWindowDropTargetView(
-                context
-            ).apply {
-                background =
-                    GradientDrawable().apply {
-                        setColor(Color.WHITE)
-
-                        cornerRadius =
-                            dp(
-                                context,
-                                18f
-                            ).toFloat()
-                    }
-
-                elevation =
-                    dp(
-                        context,
-                        8f
-                    ).toFloat()
-
-                alpha = 0f
-                scaleX = 0.92f
-                scaleY = 0.92f
-            }
-
-        parent.addView(
-            target,
-            ViewGroup.LayoutParams(
-                size,
-                size
-            )
-        )
-
-        activateDisplayMode(
-            requiredMode,
-            context
-        )
-
-        hintView = target
-        gestureDisplayMode = requiredMode
-        dropTargetShowing = true
-        hintCommittedThisGesture = true
-
-        miniLog("hint shown")
-
-        debugLog(
-            "SHOW_HINT_ADDED " +
-                "target=${identity(target)} " +
-                "parent=${identity(parent)} "
-        )
-
-        target.post {
-            if (
-                !target.isAttachedToWindow ||
-                hintView !== target ||
-                !dropTargetShowing
-            ) {
-                return@post
-            }
-
-            positionCurrentHint(
-                target,
-                parent,
-                requiredMode
-            )
-
-            target.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(
-                    HINT_ANIM_DURATION
-                )
-                .start()
-
-            debugLog(
-                "SHOW_HINT_POSITIONED " +
-                    "mode=$requiredMode " +
-                    "xy=(${target.x},${target.y})"
-            )
-
-            parent.postOnAnimation {
-                if (
-                    target.isAttachedToWindow &&
-                    hintView === target &&
-                    dropTargetShowing
-                ) {
-                    positionCurrentHint(
-                        target,
-                        parent,
-                        requiredMode
-                    )
-                }
-            }
-        }
-    }
-
-    private fun activateDisplayMode(
-        mode: GestureDisplayMode,
-        context: Context
-    ) {
-        when (mode) {
-            GestureDisplayMode.PORTRAIT -> {
-                LandscapeSwipeGestureHandler.reset()
-
-                if (
-                    !PortraitSwipeGestureHandler
-                        .isActive()
-                ) {
-                    PortraitSwipeGestureHandler
-                        .activate()
-                }
-            }
-
-            GestureDisplayMode.LANDSCAPE -> {
-                PortraitSwipeGestureHandler.reset()
-
-                if (
-                    !LandscapeSwipeGestureHandler
-                        .isActive()
-                ) {
-                    LandscapeSwipeGestureHandler
-                        .activate(context)
-                }
-            }
-
-            GestureDisplayMode.NONE -> Unit
-        }
-    }
-
-    private fun positionCurrentHint(
-        target: View,
-        parent: ViewGroup,
-        mode: GestureDisplayMode =
-            gestureDisplayMode
-    ) {
-        val marginRight =
-            dp(target.context, 16f)
-
-        val marginTop =
-            dp(target.context, 16f)
-
-        when (mode) {
-            GestureDisplayMode.PORTRAIT -> {
-                PortraitSwipeGestureHandler
-                    .positionTopRight(
-                        target,
-                        parent,
-                        marginRight,
-                        marginTop
-                    )
-            }
-
-            GestureDisplayMode.LANDSCAPE -> {
-                LandscapeSwipeGestureHandler
-                    .positionTopRight(
-                        target,
-                        parent,
-                        marginRight,
-                        marginTop
-                    )
-            }
-
-            GestureDisplayMode.NONE -> Unit
-        }
-    }
-
-    private fun removeHint(
-        immediate: Boolean = false,
-        reason: String = "unspecified"
-    ) {
-        debugLog(
-            "REMOVE_HINT " +
-                "reason=$reason " +
-                "immediate=$immediate"
-        )
-
-        val view =
-            hintView
-
-        hintView = null
-        dropTargetShowing = false
-        hintState.dismissing()
-
-        if (view == null) {
-            if (immediate) {
-                dismissingHintView?.let {
-                    it.animate().cancel()
-                    detachFromParent(it)
-                }
-
-                dismissingHintView = null
-            }
-
-            if (dismissingHintView == null) hintState.idle()
-            return
-        }
-
-        view.animate().cancel()
-
-        if (
-            immediate ||
-            !view.isAttachedToWindow
-        ) {
-            detachFromParent(view)
-
-            if (
-                dismissingHintView === view
-            ) {
-                dismissingHintView = null
-            }
-
-            hintState.idle()
-            return
-        }
-
-        val oldDismissing =
-            dismissingHintView
-
-        if (
-            oldDismissing != null &&
-            oldDismissing !== view
-        ) {
-            oldDismissing.animate().cancel()
-
-            (oldDismissing.parent as? ViewGroup)
-                ?.removeView(oldDismissing)
-        }
-
-        dismissingHintView = view
-
-        view.animate()
-            .alpha(0f)
-            .scaleX(0.92f)
-            .scaleY(0.92f)
-            .setDuration(HINT_ANIM_DURATION)
-            .withEndAction {
-                detachFromParent(view)
-
-                if (
-                    dismissingHintView === view
-                ) {
-                    dismissingHintView = null
-                }
-
-                hintState.idle()
-            }
-            .start()
-    }
-
+    private val hintPresenter = HintPresenter(presenterHost)
 
     /**
      * 触摸输入入口 Hook。
@@ -3320,79 +2947,5 @@ object HookSwipeGesture {
     }
 
 
-    private class MiniWindowDropTargetView(
-        context: Context
-    ) : View(context) {
 
-        private val paint =
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color =
-                    Color.rgb(80, 80, 80)
-
-                style =
-                    Paint.Style.STROKE
-
-                strokeCap =
-                    Paint.Cap.ROUND
-
-                strokeJoin =
-                    Paint.Join.ROUND
-            }
-
-        private val rect = RectF()
-
-        init {
-            setWillNotDraw(false)
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-
-            val density =
-                resources.displayMetrics.density
-
-            paint.strokeWidth =
-                3f * density
-
-            val iconSize =
-                26f * density
-
-            val radius =
-                2.5f * density
-
-            val centerX =
-                width / 2f
-
-            val centerY =
-                height / 2f
-
-            rect.set(
-                centerX - iconSize * 0.15f,
-                centerY - iconSize * 0.65f,
-                centerX + iconSize * 0.55f,
-                centerY + iconSize * 0.05f
-            )
-
-            canvas.drawRoundRect(
-                rect,
-                radius,
-                radius,
-                paint
-            )
-
-            rect.set(
-                centerX - iconSize * 0.55f,
-                centerY - iconSize * 0.15f,
-                centerX + iconSize * 0.15f,
-                centerY + iconSize * 0.55f
-            )
-
-            canvas.drawRoundRect(
-                rect,
-                radius,
-                radius,
-                paint
-            )
-        }
-    }
 }
