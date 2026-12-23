@@ -207,30 +207,8 @@ object HookSwipeGesture {
             HashSet<String>()
         )
 
-    private val landscapeAppCache =
-        ConcurrentHashMap<String, Boolean>()
-
-    /** 横屏名单版本号；与 Provider 自增的版本号比对，决定缓存是否有效。 */
-    @Volatile
-    private var landscapeListVersion: Long? = null
-
-    /** 上次校验横屏名单版本号的时间，语义同 [blacklistCheckedAt]。 */
-    @Volatile
-    private var landscapeCheckedAt = 0L
-
     private val unavailableErrorReported =
         AtomicBoolean(false)
-
-    /** 名单缓存的版本校验间隔：窗口内直接命中本地值，不发 Binder。 */
-    private const val CACHE_REVALIDATE_MS = 3_000L
-
-    /** 缓存条目上限；被 hook 的进程长期存活，超出后整体清空重新填充。 */
-    private const val CACHE_MAX_ENTRIES = 512
-
-    private fun ConcurrentHashMap<String, Boolean>.putBounded(key: String, value: Boolean) {
-        if (size >= CACHE_MAX_ENTRIES) clear()
-        put(key, value)
-    }
 
     // 进度分区枚举在 gesture-core 的 SwipeProgressZone。
 
@@ -1070,7 +1048,7 @@ object HookSwipeGesture {
         override fun dp(context: Context, value: Float): Int = io.relimus.zflow.xposed.hook.dp(context, value)
         override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
         override fun isInLandscapeAppList(context: Context, packageName: String): Boolean =
-            this@HookSwipeGesture.isInLandscapeAppList(context, packageName)
+            SwipeListCache.isInLandscapeAppList(context, packageName)
     }
 
     private val hintPresenter = HintPresenter(presenterHost)
@@ -1111,7 +1089,7 @@ object HookSwipeGesture {
         override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
         override fun resolveTaskId(task: Any, key: Any): Int = this@HookSwipeGesture.resolveTaskId(task, key)
         override fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean =
-            this@HookSwipeGesture.isBlacklisted(context, componentName, userId)
+            SwipeListCache.isBlacklisted(context, componentName, userId)
         override fun miniLog(message: String) = this@HookSwipeGesture.miniLog(message)
         override fun lifecycleLog(message: String) = this@HookSwipeGesture.lifecycleLog(message)
         override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
@@ -1168,7 +1146,7 @@ object HookSwipeGesture {
         override fun stateSnapshot(): String = this@HookSwipeGesture.stateSnapshot()
         override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
         override fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean =
-            this@HookSwipeGesture.isBlacklisted(context, componentName, userId)
+            SwipeListCache.isBlacklisted(context, componentName, userId)
     }
 
     private val updateFlowCoordinator = UpdateFlowCoordinator(updateFlowHost)
@@ -1976,145 +1954,9 @@ object HookSwipeGesture {
         }
     }
 
-    private val blacklistCache =
-        ConcurrentHashMap<String, Boolean>()
 
-    @Volatile
-    private var blacklistVersion: Long? = null
 
-    /** 上次向 Provider 校验版本号的时间；窗口内不再发 Binder，见 [isBlacklisted]。 */
-    @Volatile
-    private var blacklistCheckedAt = 0L
 
-    private fun isBlacklisted(
-        context: Context,
-        componentName: ComponentName?,
-        userId: Int
-    ): Boolean {
-        val packageName =
-            componentName?.packageName
-                ?: return false
-
-        val cacheKey = "$packageName|$userId"
-
-        return try {
-            /*
-             * 手势热路径（每次缩放/滑动回调都会走到这里）：
-             * 只要缓存有效且距离上次版本校验还在 [CACHE_REVALIDATE_MS] 内，
-             * 就直接返回本地结果，一次 Binder 都不发。
-             * 超过窗口后才去取一次版本号，版本变了就整体失效。
-             *
-             * 代价是名单修改最迟 [CACHE_REVALIDATE_MS] 后才对手势生效，
-             * 对“把某应用加入黑名单”这种低频操作可以接受；
-             * 设置页写入后还会通过 [invalidateListCaches] 主动置零窗口立即生效。
-             */
-            val now = SystemClock.elapsedRealtime()
-            if (blacklistVersion != null && now - blacklistCheckedAt < CACHE_REVALIDATE_MS) {
-                blacklistCache[cacheKey]?.let { return it }
-            }
-
-            val version = providerVersion(
-                context,
-                BlacklistProvider.AUTHORITY,
-                BlacklistProvider.METHOD_GET_VERSION
-            )
-            if (version != null && version == blacklistVersion) {
-                blacklistCheckedAt = now
-                blacklistCache[cacheKey]?.let { return it }
-            } else if (version != null) {
-                blacklistVersion = version
-                blacklistCheckedAt = now
-                blacklistCache.clear()
-            }
-
-            context.contentResolver.call(
-                Uri.parse(
-                    "content://${BlacklistProvider.AUTHORITY}"
-                ),
-                BlacklistProvider.METHOD_IS_BLACKLISTED,
-                null,
-                Bundle().apply {
-                    putString(
-                        BlacklistProvider.EXTRA_PACKAGE_NAME,
-                        packageName
-                    )
-
-                    putInt(
-                        BlacklistProvider.EXTRA_USER_ID,
-                        userId
-                    )
-                }
-            )?.getBoolean(
-                BlacklistProvider.EXTRA_RESULT,
-                false
-            )?.also { blacklistCache.putBounded(cacheKey, it) } ?: false
-        } catch (_: Throwable) {
-            /*
-             * 第三轮审查把 isBlacklisted 改成“查询失败 → fail-closed”，
-             * 但 provider 查询失败时返回的是带 EXTRA_DENIED 的空 Bundle，
-             * getBoolean 取不到值会落到默认 false —— 于是“拒绝”被当成了“放行”。
-             *
-             * 手势这边必须 fail-open：
-             *  - Provider 不可用（Z-Flow 进程被杀、正在升级、LSPosed 作用域刚注入）
-             *    是常态，若按“黑名单”处理，用户会周期性遇到“手势完全没反应”，
-             *    而且没有任何提示，属于把安全策略的代价转嫁给了主功能。
-             *  - 真正的黑名单校验还有一道在 App 进程内
-             *    （FreeformRequestHandler 直接查 Room，失败才拒绝），
-             *    所以这里放宽不会让黑名单应用被打开。
-             *
-             * 结论：hook 侧只负责“尽量过滤”，最终裁决留给 App 进程。
-             */
-            XLog.d("[ZFlowSwipe] blacklist query failed, fallback=${
-                blacklistCache[cacheKey] ?: false
-            } pkg=$packageName")
-            blacklistCache[cacheKey] ?: false
-        }
-    }
-
-    private fun isInLandscapeAppList(
-        context: Context,
-        packageName: String
-    ): Boolean {
-        return try {
-            /*
-             * 与黑名单同一套策略：时间窗口内的缓存直接命中，不发 Binder。
-             * 窗口外的首次调用才校验一次版本号。
-             */
-            val now = SystemClock.elapsedRealtime()
-            if (landscapeListVersion != null && now - landscapeCheckedAt < CACHE_REVALIDATE_MS) {
-                landscapeAppCache[packageName]?.let { return it }
-            }
-
-            val version = providerVersion(
-                context,
-                LandscapeAppsProvider.AUTHORITY,
-                LandscapeAppsProvider.METHOD_GET_VERSION
-            )
-            if (version != null && version == landscapeListVersion) {
-                landscapeCheckedAt = now
-                landscapeAppCache[packageName]?.let { return it }
-            } else if (version != null) {
-                landscapeListVersion = version
-                landscapeCheckedAt = now
-                landscapeAppCache.clear()
-            }
-
-            val result = context.contentResolver.call(
-                Uri.parse("content://${LandscapeAppsProvider.AUTHORITY}"),
-                LandscapeAppsProvider.METHOD_IS_LANDSCAPE,
-                null,
-                Bundle().apply {
-                    putString(LandscapeAppsProvider.EXTRA_PACKAGE_NAME, packageName)
-                }
-            )?.getBoolean(LandscapeAppsProvider.EXTRA_RESULT, false) ?: false
-
-            landscapeAppCache.putBounded(packageName, result)
-            result
-        } catch (_: Throwable) {
-            // Provider 暂不可用时退回缓存值，缓存也为空则按“非横屏”处理
-            landscapeAppCache[packageName] ?: false
-        }
-    }
 
     /**
      * 主动让两份名单缓存立即失效。
@@ -2123,35 +1965,5 @@ object HookSwipeGesture {
      * 进程时）还可以直接调用这里把时间窗口清零，下一次判断立刻重新拉取，
      * 不必等 [CACHE_REVALIDATE_MS] 自然过期。
      */
-    fun invalidateListCaches() {
-        blacklistCheckedAt = 0L
-        landscapeCheckedAt = 0L
-    }
-
-    /**
-     * 读取 Provider 的名单版本号。
-     *
-     * 注意：`call()` 本身要跨进程，版本号的作用是省掉“取具体名单”的额外往返，
-     * 不是把热路径变成纯本地。命中缓存时总开销从 2 次 Binder 降到 1 次轻量调用。
-     * Provider 不支持该方法（返回 null）时返回 null，调用方退化为“每次都查”。
-     */
-    private fun providerVersion(
-        context: Context,
-        authority: String,
-        method: String
-    ): Long? = try {
-        context.contentResolver.call(
-            Uri.parse("content://$authority"),
-            method,
-            null,
-            null
-        )?.getLong("version", 0L)
-    } catch (_: Throwable) {
-        null
-    }
-
-
-
-
-
+    fun invalidateListCaches() = SwipeListCache.invalidate()
 }
