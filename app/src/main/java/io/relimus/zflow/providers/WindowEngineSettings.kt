@@ -3,6 +3,7 @@ package io.relimus.zflow.providers
 import android.content.Context
 import dev.local.sunwindowdemo.Engine
 import io.relimus.zflow.app.ZFlow
+import io.relimus.zflow.contracts.EngineKeys
 import io.relimus.zflow.xposed.hook.utils.XLog
 
 /**
@@ -63,17 +64,17 @@ object WindowEngineSettings {
 
     /** app_settings 键 / corner 键 / 默认值。默认值必须与引擎 `Config` 一致。 */
     private val MIRROR = arrayOf(
-        Triple(KEY_AUTO_MINIMIZE, "autoMinimizeOnOpen", true),
-        Triple(KEY_END_ON_CLOSE, "endOnClose", false),
-        Triple(KEY_KEEP_EDGE_AWAKE, "keepEdgeAwake", false),
-        Triple(KEY_DOUBLE_CLOSE, "doubleClose", false),
-        Triple(KEY_HIDE_WINDOW_RECENTS, "hideRecents", false),
-        Triple(KEY_LANDSCAPE_SHARE, "landscapeShareWindow", true),
+        Triple(KEY_AUTO_MINIMIZE, EngineKeys.AUTO_MINIMIZE_ON_OPEN, EngineKeys.AUTO_MINIMIZE_ON_OPEN_DEFAULT),
+        Triple(KEY_END_ON_CLOSE, EngineKeys.END_ON_CLOSE, EngineKeys.END_ON_CLOSE_DEFAULT),
+        Triple(KEY_KEEP_EDGE_AWAKE, EngineKeys.KEEP_EDGE_AWAKE, EngineKeys.KEEP_EDGE_AWAKE_DEFAULT),
+        Triple(KEY_DOUBLE_CLOSE, EngineKeys.DOUBLE_CLOSE, EngineKeys.DOUBLE_CLOSE_DEFAULT),
+        Triple(KEY_HIDE_WINDOW_RECENTS, EngineKeys.HIDE_RECENTS, EngineKeys.HIDE_RECENTS_DEFAULT),
+        Triple(KEY_LANDSCAPE_SHARE, EngineKeys.LANDSCAPE_SHARE_WINDOW, EngineKeys.LANDSCAPE_SHARE_WINDOW_DEFAULT),
     )
 
     /** 整型项：贴边把手露出比例（百分比）。 */
     private val MIRROR_INT = arrayOf(
-        Triple(KEY_DOCK_STYLE, "dockStyle", 100),
+        Triple(KEY_DOCK_STYLE, EngineKeys.DOCK_STYLE, EngineKeys.DOCK_STYLE_DEFAULT),
     )
 
     /**

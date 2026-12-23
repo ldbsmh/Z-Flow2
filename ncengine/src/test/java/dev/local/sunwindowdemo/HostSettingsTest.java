@@ -3,6 +3,7 @@ package dev.local.sunwindowdemo;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import io.relimus.zflow.contracts.EngineKeys;
 import org.junit.Test;
 
 import java.util.HashMap;
@@ -50,6 +51,15 @@ public class HostSettingsTest {
         assertFalse("hideRecents 默认关", settings.hideRecents());
         assertTrue("landscapeShareWindow 默认开", settings.landscapeShareWindow());
         assertEquals("dockStyle 默认 100", 100, settings.dockStyle());
+    }
+
+    @Test
+    public void configKeysComeFromEngineKeys() {
+        FakeContext context = new FakeContext();
+        context.prefs.bools.put(EngineKeys.AUTO_MINIMIZE_ON_OPEN, false);
+        assertFalse(new HostSettings(new Config(context)).autoMinimizeOnOpen());
+        context.prefs.ints.put(EngineKeys.DOCK_STYLE, 64);
+        assertEquals(64, new HostSettings(new Config(context)).dockStyle());
     }
 
     @Test
