@@ -377,8 +377,6 @@ object HookSwipeGesture {
     @Volatile
     private var cachedSwipeContext: java.lang.ref.WeakReference<Context>? = null
 
-    /** 兜底 Application Context 缓存，见 [appContext]。 */
-    private var appContextRef: java.lang.ref.WeakReference<Context>? = null
 
     private fun debugLog(message: String) {
         if (!ENABLE_DIAGNOSTIC_LOGS) {
@@ -697,7 +695,7 @@ object HookSwipeGesture {
                         } catch (
                             throwable: Throwable
                         ) {
-                            recoverFromGestureFailure()
+                            gestureRecovery.recoverFromGestureFailure()
 
                             reportUnavailable(
                                 operation =
@@ -775,7 +773,7 @@ object HookSwipeGesture {
                         } catch (
                             throwable: Throwable
                         ) {
-                            recoverFromGestureFailure()
+                            gestureRecovery.recoverFromGestureFailure()
 
                             reportUnavailable(
                                 operation =
@@ -919,7 +917,7 @@ object HookSwipeGesture {
                 } catch (
                     throwable: Throwable
                 ) {
-                    recoverFromGestureFailure()
+                    gestureRecovery.recoverFromGestureFailure()
 
                     reportUnavailable(
                         operation = "gestureEnd",
@@ -1043,7 +1041,7 @@ object HookSwipeGesture {
         override fun miniLog(message: String) = this@HookSwipeGesture.miniLog(message)
         override fun reportUnavailable(operation: String, throwable: Throwable) =
             this@HookSwipeGesture.reportUnavailable(operation, throwable)
-        override fun recoverFromGestureFailure() = this@HookSwipeGesture.recoverFromGestureFailure()
+        override fun recoverFromGestureFailure() = this@HookSwipeGesture.gestureRecovery.recoverFromGestureFailure()
         override fun identity(value: Any?): String = this@HookSwipeGesture.identity(value)
         override fun dp(context: Context, value: Float): Int = io.relimus.zflow.xposed.hook.dp(context, value)
         override fun getRunningTask(handler: Any): Any? = SwipeHandleQueries.getRunningTask(handler)
@@ -1207,6 +1205,57 @@ object HookSwipeGesture {
 
     private val inputDispatchCoordinator = InputDispatchCoordinator(inputDispatchHost)
 
+    /** 输入事件分发里的 Context 解析走 SwipeContextResolver。 */
+    private fun resolveContext(target: Any?): Context? = SwipeContextResolver.resolveContext(target)
+    private fun appContext(): Context? = SwipeContextResolver.appContext()
+
+    /** 手势异常恢复在 GestureRecovery。 */
+    private val gestureRecoveryHost: GestureRecovery.Host = object : GestureRecovery.Host {
+        override var gestureGeneration: Long
+            get() = this@HookSwipeGesture.gestureGeneration
+            set(value) { this@HookSwipeGesture.gestureGeneration = value }
+        override var activeGestureHandler: Any?
+            get() = this@HookSwipeGesture.activeGestureHandler
+            set(value) { this@HookSwipeGesture.activeGestureHandler = value }
+        override var hintView: View?
+            get() = this@HookSwipeGesture.hintView
+            set(value) { this@HookSwipeGesture.hintView = value }
+        override var dismissingHintView: View?
+            get() = this@HookSwipeGesture.dismissingHintView
+            set(value) { this@HookSwipeGesture.dismissingHintView = value }
+        override var dropTargetShowing: Boolean
+            get() = this@HookSwipeGesture.dropTargetShowing
+            set(value) { this@HookSwipeGesture.dropTargetShowing = value }
+        override var releaseInDropTarget: Boolean
+            get() = this@HookSwipeGesture.releaseInDropTarget
+            set(value) { this@HookSwipeGesture.releaseInDropTarget = value }
+        override var hintCommittedThisGesture: Boolean
+            get() = this@HookSwipeGesture.hintCommittedThisGesture
+            set(value) { this@HookSwipeGesture.hintCommittedThisGesture = value }
+        override var hintDismissed: Boolean
+            get() = this@HookSwipeGesture.hintDismissed
+            set(value) { this@HookSwipeGesture.hintDismissed = value }
+        override var gestureArmed: Boolean
+            get() = this@HookSwipeGesture.gestureArmed
+            set(value) { this@HookSwipeGesture.gestureArmed = value }
+        override var gestureDisplayMode: HintPresenter.GestureDisplayMode
+            get() = this@HookSwipeGesture.gestureDisplayMode
+            set(value) { this@HookSwipeGesture.gestureDisplayMode = value }
+        override var lastProgressZoneHandler: Any?
+            get() = this@HookSwipeGesture.lastProgressZoneHandler
+            set(value) { this@HookSwipeGesture.lastProgressZoneHandler = value }
+        override var lastProgressZone: SwipeProgressZone
+            get() = this@HookSwipeGesture.lastProgressZone
+            set(value) { this@HookSwipeGesture.lastProgressZone = value }
+        override val radialController: RadialGestureController
+            get() = this@HookSwipeGesture.radialController
+
+        override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
+        override fun stateSnapshot(): String = this@HookSwipeGesture.stateSnapshot()
+    }
+
+    private val gestureRecovery = GestureRecovery(gestureRecoveryHost)
+
     /**
      * 触摸输入入口 Hook。
      *
@@ -1281,7 +1330,7 @@ object HookSwipeGesture {
                             param.result = null
                         }
                     } catch (throwable: Throwable) {
-                        recoverFromGestureFailure()
+                        gestureRecovery.recoverFromGestureFailure()
 
                         reportUnavailable(
                             operation = "onInputEvent",
@@ -1528,56 +1577,7 @@ object HookSwipeGesture {
      * Android 17 的输入回调可能落在 TISBinder / InputConsumer 等内部对象上，
      * 它们本身不是 Context，需要顺着外层引用或已知字段找。
      */
-    private fun resolveContext(target: Any?): Context? {
-        if (target == null) {
-            return null
-        }
 
-        if (target is Context) {
-            return target
-        }
-
-        // 内部类持有的外部实例：this$0
-        runCatching {
-            val outer =
-                XposedHelpers.getObjectField(target, "this$0")
-
-            if (outer is Context) {
-                return outer
-            }
-        }
-
-        // 常见的 Context 字段名（mContainer 是 AbsSwipeUpHandler 持有的 Launcher Context）
-        for (fieldName in listOf("mContext", "context", "mService", "mContainer")) {
-            runCatching {
-                val value =
-                    XposedHelpers.getObjectField(target, fieldName)
-
-                if (value is Context) {
-                    return value
-                }
-            }
-        }
-
-        // 遍历声明字段，找第一个 Context
-        runCatching {
-            for (field in target.javaClass.declaredFields) {
-                if (!Context::class.java.isAssignableFrom(field.type)) {
-                    continue
-                }
-
-                field.isAccessible = true
-
-                val value = field.get(target)
-
-                if (value is Context) {
-                    return value
-                }
-            }
-        }
-
-        return null
-    }
 
     /**
      * 兜底 Context：当前进程的 Application。
@@ -1587,79 +1587,9 @@ object HookSwipeGesture {
      * 于是轮盘会静默跳过整条手势。Launcher 进程的 Application 足够用来取
      * 屏幕尺寸、density、ContentResolver 与 PackageManager。
      */
-    private fun appContext(): Context? {
-        appContextRef?.get()?.let { return it }
-        val resolved = runCatching {
-            XposedHelpers.callStaticMethod(
-                Class.forName("android.app.ActivityThread"),
-                "currentApplication"
-            ) as? Context
-        }.getOrNull() ?: return null
-        appContextRef = java.lang.ref.WeakReference(resolved)
-        return resolved
-    }
 
-    private fun recoverFromGestureFailure() {
-        debugLog(
-            "RECOVER_ENTER " +
-                stateSnapshot()
-        )
 
-        gestureGeneration += 1L
-        activeGestureHandler = null
 
-        radialController.clearRadialState()
-
-        val activeView =
-            hintView
-
-        val dismissingView =
-            dismissingHintView
-
-        hintView = null
-        dismissingHintView = null
-
-        try {
-            activeView?.animate()?.cancel()
-
-            (activeView?.parent as? ViewGroup)
-                ?.removeView(activeView)
-        } catch (_: Throwable) {
-        }
-
-        try {
-            if (
-                dismissingView != null &&
-                dismissingView !== activeView
-            ) {
-                dismissingView.animate().cancel()
-
-                (dismissingView.parent as? ViewGroup)
-                    ?.removeView(dismissingView)
-            }
-        } catch (_: Throwable) {
-        }
-
-        dropTargetShowing = false
-        releaseInDropTarget = false
-        hintCommittedThisGesture = false
-        hintDismissed = false
-        gestureArmed = true
-
-        gestureDisplayMode =
-            HintPresenter.GestureDisplayMode.NONE
-
-        lastProgressZoneHandler = null
-        lastProgressZone = SwipeProgressZone.UNKNOWN
-
-        PortraitSwipeGestureHandler.reset()
-        LandscapeSwipeGestureHandler.reset()
-
-        debugLog(
-            "RECOVER_FINISHED " +
-                stateSnapshot()
-        )
-    }
 
 
 
