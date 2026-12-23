@@ -139,4 +139,7 @@ dependencies {
 
     // 跨功能契约：LaunchRequest / OpenResult / WindowBackend / BackendSettings
     implementation(project(":contracts"))
+
+    // 纯 JVM 安全策略：UID 信任、能力令牌、请求准入闸门
+    implementation(project(":zflow-core"))
 }

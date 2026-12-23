@@ -3,7 +3,7 @@
 import sys, pathlib, re, json
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-JVM_LIBS = ["gesture-core", "foundation", "window-core", "contracts", "audio-core"]  # grows as more libs are extracted
+JVM_LIBS = ["gesture-core", "foundation", "window-core", "contracts", "audio-core", "zflow-core"]  # grows as more libs are extracted
 
 ANDROID_IMPORT = re.compile(r'^\s*import\s+(android|androidx|com\.android|io\.github\.libxposed)', re.M)
 

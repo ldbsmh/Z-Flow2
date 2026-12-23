@@ -4,6 +4,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import io.relimus.zflow.core.UidPolicy
 
 /**
  * 跨进程调用的身份校验工具。
@@ -24,9 +25,7 @@ internal object ProviderAccess {
     /** 写方法（修改配置）的入口校验。被 hook 的第三方进程只能读，不能写。 */
     fun allowWrite(provider: String, method: String): Boolean {
         val uid = callingUid()
-        val allowed = uid == Process.SYSTEM_UID ||
-                uid == Process.ROOT_UID ||
-                uid == Process.myUid()
+        val allowed = UidPolicy.allowWrite(uid, Process.myUid())
         if (!allowed) {
             Log.w(TAG, "$provider: rejected write '$method' from uid=$uid")
         }
@@ -36,13 +35,11 @@ internal object ProviderAccess {
     /** Bulk lists are private to settings/system consumers, unlike per-app lookups. */
     fun allowBulkRead(context: android.content.Context, allowSystemUi: Boolean = false): Boolean {
         val uid = callingUid()
-        if (uid == Process.myUid() || uid == Process.SYSTEM_UID || uid == Process.ROOT_UID) {
-            return true
-        }
-        return allowSystemUi && runCatching {
+        val callerIsSystemUi = runCatching {
             context.packageManager.getPackagesForUid(uid)
                 ?.contains("com.android.systemui") == true
         }.getOrDefault(false)
+        return UidPolicy.allowBulkRead(uid, Process.myUid(), allowSystemUi, callerIsSystemUi)
     }
 
     /** 统一的失败返回：调用方必须检查 [EXTRA_DENIED]，不能把失败当成“无配置”。 */

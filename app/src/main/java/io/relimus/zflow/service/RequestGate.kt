@@ -1,30 +1,18 @@
 package io.relimus.zflow.service
 
-/** Atomic admission and completion; rejected duplicates never acquire an in-flight slot. */
-internal class RequestGate(private val maxRecent: Int = 256) {
-    private val inFlight = mutableSetOf<String>()
-    private val recent = LinkedHashMap<String, Long>()
+import io.relimus.zflow.core.RequestAdmission
 
-    @Synchronized
-    fun acquire(key: String, now: Long, windowMs: Long): Boolean {
-        if (key in inFlight) return false
-        val last = recent[key]
-        if (last != null && now - last < windowMs) return false
-        inFlight.add(key)
-        recent.remove(key)
-        recent[key] = now
-        while (recent.size > maxRecent) recent.remove(recent.keys.first())
-        return true
-    }
+/** Atomic admission and completion; rejected duplicates never acquire an in-flight slot.
+ *  规则实现在 zflow-core 的 [RequestAdmission]（可在 JVM 单测里验证）。 */
+internal class RequestGate(maxRecent: Int = 256) {
+    private val admission = RequestAdmission(maxRecent)
 
-    @Synchronized
-    fun complete(key: String, retryable: Boolean = false) {
-        inFlight.remove(key)
-        if (retryable) recent.remove(key)
-    }
+    fun acquire(key: String, now: Long, windowMs: Long): Boolean = admission.acquire(key, now, windowMs)
+
+    fun complete(key: String, retryable: Boolean = false) = admission.complete(key, retryable)
 
     companion object {
         // Window manager coalesces by package and user, not by Activity or task ID.
-        fun key(packageName: String, userId: Int): String = "$packageName|$userId"
+        fun key(packageName: String, userId: Int): String = RequestAdmission.key(packageName, userId)
     }
 }
