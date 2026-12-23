@@ -1,5 +1,6 @@
 package io.relimus.zflow.providers
 
+import io.relimus.zflow.gesture.radial.RadialTriggerArea
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
@@ -115,18 +116,18 @@ object RemoteSettings {
      * 读不到返回 null 而不是默认值：被 hook 的进程需要区分「用户设成了默认区域」
      * 和「Provider 还没起来」，前者可以静默使用，后者要退避重试。
      */
-    fun getRadialTrigger(context: Context): RadialTriggerSettings.Config? {
+    fun getRadialTrigger(context: Context): RadialTriggerArea.Config? {
         val cacheKey = "radial_trigger"
         val now = android.os.SystemClock.uptimeMillis()
         cache[cacheKey]?.let { cached ->
-            if (now - cached.at < FLAG_CACHE_MS) return cached.value as? RadialTriggerSettings.Config
+            if (now - cached.at < FLAG_CACHE_MS) return cached.value as? RadialTriggerArea.Config
         }
         val value = runCatching {
             val result = call(context, NotificationSettingsProvider.METHOD_GET_RADIAL_TRIGGER, null)
             if (result == null || result.isDenied()) {
                 null
             } else {
-                RadialTriggerSettings.Config(
+                RadialTriggerArea.Config(
                     centerXPercent = result.getInt(
                         NotificationSettingsProvider.EXTRA_TRIGGER_X,
                         RadialTriggerSettings.DEFAULT_CENTER_X,

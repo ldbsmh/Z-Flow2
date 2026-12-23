@@ -1,5 +1,6 @@
 package io.relimus.zflow.xposed.hook
 
+import io.relimus.zflow.gesture.radial.RadialTriggerArea
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
@@ -28,6 +29,7 @@ import io.relimus.zflow.providers.RemoteSettings
 import io.relimus.zflow.utils.cast
 import io.relimus.zflow.xposed.hook.utils.InputPilfer
 import io.relimus.zflow.xposed.hook.utils.XLog
+import io.relimus.zflow.gesture.SwipeProgressZone
 import io.relimus.zflow.gesture.radial.RadialCorner
 import io.relimus.zflow.gesture.radial.RadialGestureGate
 import io.relimus.zflow.xposed.ui.radial.RadialItem
@@ -178,11 +180,10 @@ object HookSwipeGesture {
         launchWindowMs = MINI_LAUNCH_DEBOUNCE_MS,
     )
 
-    /** 展示形态枚举定义在 HintPresenter；hook 内沿用旧名。 */
-    private typealias GestureDisplayMode = HintPresenter.GestureDisplayMode
+    // 展示形态枚举定义在 HintPresenter；hook 内直接用 HintPresenter.GestureDisplayMode。
 
-    private var gestureDisplayMode: GestureDisplayMode
-        get() = GestureDisplayMode.valueOf(hintState.displayMode())
+    private var gestureDisplayMode: HintPresenter.GestureDisplayMode
+        get() = HintPresenter.GestureDisplayMode.valueOf(hintState.displayMode())
         set(value) {
             hintState.mode(value.name)
         }
@@ -227,7 +228,7 @@ object HookSwipeGesture {
         put(key, value)
     }
 
-    private typealias ProgressZone = io.relimus.zflow.gesture.SwipeProgressZone
+    // 进度分区枚举在 gesture-core 的 SwipeProgressZone。
 
     /** 进度分区与更新去重的规则在 gesture-core 的 SwipeProgressGate（可 JVM 测试）。 */
     private val progressGate = io.relimus.zflow.gesture.SwipeProgressGate(
@@ -237,7 +238,7 @@ object HookSwipeGesture {
     )
 
     private var lastProgressZone =
-        ProgressZone.UNKNOWN
+        SwipeProgressZone.UNKNOWN
 
     // 记录当前 progress zone 所属的 Handler，避免被不同 Handler 污染
     private var lastProgressZoneHandler: Any? = null
@@ -304,7 +305,7 @@ object HookSwipeGesture {
 
     /** 上一次成功读到的触发点配置；Provider 短暂不可用时沿用它，避免触发点跳变。 */
     @Volatile
-    private var radialTriggerConfig = io.relimus.zflow.providers.RadialTriggerSettings.Config()
+    private var radialTriggerConfig = RadialTriggerArea.Config()
 
     /** 触发点配置读取失败后的退避时间戳（避免每条 DOWN 都去撞一次 Binder）。 */
     @Volatile
@@ -471,7 +472,7 @@ object HookSwipeGesture {
 
     private fun progressZone(
         progress: Float
-    ): ProgressZone = progressGate.zone(progress)
+    ): SwipeProgressZone = progressGate.zone(progress)
 
     private fun stateSnapshot(): String {
         val activeView = hintView
@@ -980,10 +981,10 @@ object HookSwipeGesture {
         hintCommittedThisGesture = false
 
         gestureDisplayMode =
-            GestureDisplayMode.NONE
+            HintPresenter.GestureDisplayMode.NONE
 
         lastProgressZone =
-            ProgressZone.UNKNOWN
+            SwipeProgressZone.UNKNOWN
         lastProgressZoneHandler = handler  // 重置关联
         progressGate.reset(handler)
 
@@ -1048,7 +1049,7 @@ object HookSwipeGesture {
 
         if (observation.handlerChanged) {
             lastProgressZoneHandler = handler
-            lastProgressZone = ProgressZone.UNKNOWN
+            lastProgressZone = SwipeProgressZone.UNKNOWN
         }
 
         val zone = observation.zone
@@ -1452,7 +1453,7 @@ object HookSwipeGesture {
 
         override var gestureDisplayMode: HintPresenter.GestureDisplayMode
             get() = HintPresenter.GestureDisplayMode.valueOf(this@HookSwipeGesture.gestureDisplayMode.name)
-            set(value) { this@HookSwipeGesture.gestureDisplayMode = GestureDisplayMode.valueOf(value.name) }
+            set(value) { this@HookSwipeGesture.gestureDisplayMode = HintPresenter.GestureDisplayMode.valueOf(value.name) }
 
         override var hintCommittedThisGesture: Boolean
             get() = this@HookSwipeGesture.hintCommittedThisGesture
@@ -1757,7 +1758,7 @@ object HookSwipeGesture {
         override var radialFlagRetryAt: Long
             get() = this@HookSwipeGesture.radialFlagRetryAt
             set(value) { this@HookSwipeGesture.radialFlagRetryAt = value }
-        override var radialTriggerConfig: io.relimus.zflow.providers.RadialTriggerSettings.Config
+        override var radialTriggerConfig: RadialTriggerArea.Config
             get() = this@HookSwipeGesture.radialTriggerConfig
             set(value) { this@HookSwipeGesture.radialTriggerConfig = value }
         override var radialTriggerRetryAt: Long
@@ -1908,7 +1909,7 @@ object HookSwipeGesture {
                     // 清理过期命中矩形
                     PortraitSwipeGestureHandler.reset()
                     LandscapeSwipeGestureHandler.reset()
-                    gestureDisplayMode = GestureDisplayMode.NONE
+                    gestureDisplayMode = HintPresenter.GestureDisplayMode.NONE
                 }
 
                 // 底角轮盘：只记录触发区命中，是否展开留给 MOVE 决定。
@@ -1963,17 +1964,17 @@ object HookSwipeGesture {
                 }
 
                 when (gestureDisplayMode) {
-                    GestureDisplayMode.PORTRAIT -> {
+                    HintPresenter.GestureDisplayMode.PORTRAIT -> {
                         PortraitSwipeGestureHandler
                             .updateHitRect(target)
                     }
 
-                    GestureDisplayMode.LANDSCAPE -> {
+                    HintPresenter.GestureDisplayMode.LANDSCAPE -> {
                         LandscapeSwipeGestureHandler
                             .updateHitRects(target)
                     }
 
-                    GestureDisplayMode.NONE -> Unit
+                    HintPresenter.GestureDisplayMode.NONE -> Unit
                 }
             }
 
@@ -1995,17 +1996,17 @@ object HookSwipeGesture {
                         target.isAttachedToWindow
                     ) {
                         when (gestureDisplayMode) {
-                            GestureDisplayMode.PORTRAIT -> {
+                            HintPresenter.GestureDisplayMode.PORTRAIT -> {
                                 PortraitSwipeGestureHandler.updateHitRect(target)
                                 PortraitSwipeGestureHandler.isPointerInside(event)
                             }
 
-                            GestureDisplayMode.LANDSCAPE -> {
+                            HintPresenter.GestureDisplayMode.LANDSCAPE -> {
                                 LandscapeSwipeGestureHandler.updateHitRects(target)
                                 LandscapeSwipeGestureHandler.isPointerInside(event)
                             }
 
-                            GestureDisplayMode.NONE -> false
+                            HintPresenter.GestureDisplayMode.NONE -> false
                         }
                     } else {
                         false
@@ -2167,10 +2168,10 @@ object HookSwipeGesture {
         gestureArmed = true
 
         gestureDisplayMode =
-            GestureDisplayMode.NONE
+            HintPresenter.GestureDisplayMode.NONE
 
         lastProgressZoneHandler = null
-        lastProgressZone = ProgressZone.UNKNOWN
+        lastProgressZone = SwipeProgressZone.UNKNOWN
 
         PortraitSwipeGestureHandler.reset()
         LandscapeSwipeGestureHandler.reset()

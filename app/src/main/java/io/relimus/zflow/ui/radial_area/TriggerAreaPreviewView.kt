@@ -1,5 +1,6 @@
 package io.relimus.zflow.ui.radial_area
 
+import io.relimus.zflow.gesture.radial.RadialTriggerArea
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -74,7 +75,7 @@ class TriggerAreaPreviewView @JvmOverloads constructor(
             invalidate()
         }
 
-    var config: RadialTriggerSettings.Config = RadialTriggerSettings.Config()
+    var config: RadialTriggerArea.Config = RadialTriggerArea.Config()
         set(value) {
             field = value
             invalidate()

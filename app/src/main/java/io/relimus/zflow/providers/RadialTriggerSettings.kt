@@ -80,15 +80,12 @@ object RadialTriggerSettings {
     val DEFAULT_MIRROR: Boolean get() = RadialTriggerArea.DEFAULT_MIRROR
 
     // 值类型定义在 gesture-core（io.relimus.zflow.gesture.radial.RadialTriggerArea），
-    // 这里只保留 SharedPreferences 读写。类型别名让 app 内原有调用点保持原样。
-    typealias Area = RadialTriggerArea.Area
-    typealias Hit = RadialTriggerArea.Hit
-    typealias Config = RadialTriggerArea.Config
+    // 这里只保留 SharedPreferences 读写。（不再用嵌套 typealias：KSP2 会对其抛 IllegalStateException。）
 
     /** 进程内读取（App 进程用）。被 hook 的进程请走 [RemoteSettings]。 */
-    fun read(context: Context): Config {
+    fun read(context: Context): RadialTriggerArea.Config {
         val prefs = context.getSharedPreferences(ZFlow.APP_SETTINGS_NAME, Context.MODE_PRIVATE)
-        return Config(
+        return RadialTriggerArea.Config(
             centerXPercent = migrateCenterX(prefs),
             centerYPercent = prefs.getInt(KEY_CENTER_Y, DEFAULT_CENTER_Y),
             widthPercent = prefs.getInt(KEY_WIDTH, DEFAULT_WIDTH),
@@ -114,7 +111,7 @@ object RadialTriggerSettings {
         return migrated
     }
 
-    fun write(context: Context, config: Config) {
+    fun write(context: Context, config: RadialTriggerArea.Config) {
         val safe = config.sanitized()
         context.getSharedPreferences(ZFlow.APP_SETTINGS_NAME, Context.MODE_PRIVATE)
             .edit()

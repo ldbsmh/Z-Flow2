@@ -1,5 +1,6 @@
 package io.relimus.zflow.ui.radial_area
 
+import io.relimus.zflow.gesture.radial.RadialTriggerArea
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -26,7 +27,7 @@ class RadialTriggerAreaActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityRadialTriggerAreaBinding
 
-    private var config = RadialTriggerSettings.Config()
+    private var config = RadialTriggerArea.Config()
     private var overlay: TriggerAreaOverlay? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,7 +81,7 @@ class RadialTriggerAreaActivity : AppCompatActivity() {
             apply(config.copy(mirror = checked))
         }
         binding.btnReset.setOnClickListener {
-            apply(RadialTriggerSettings.Config())
+            apply(RadialTriggerArea.Config())
         }
         binding.textOverlayHint.setOnClickListener {
             startActivity(
@@ -118,8 +119,8 @@ class RadialTriggerAreaActivity : AppCompatActivity() {
         seek: SeekBar,
         min: Int,
         label: TextView,
-        read: (RadialTriggerSettings.Config) -> Int,
-        write: (RadialTriggerSettings.Config, Int) -> RadialTriggerSettings.Config,
+        read: (RadialTriggerArea.Config) -> Int,
+        write: (RadialTriggerArea.Config, Int) -> RadialTriggerArea.Config,
     ) {
         seek.progress = (read(config) - min).coerceAtLeast(0)
         label.text = getString(R.string.radial_trigger_area_value, read(config))
@@ -140,7 +141,7 @@ class RadialTriggerAreaActivity : AppCompatActivity() {
     }
 
     /** 落盘 + 刷新两层预览。没有「保存」按钮，所以这里必须每次都写。 */
-    private fun apply(newConfig: RadialTriggerSettings.Config) {
+    private fun apply(newConfig: RadialTriggerArea.Config) {
         config = newConfig.sanitized()
         RadialTriggerSettings.write(this, config)
         render()

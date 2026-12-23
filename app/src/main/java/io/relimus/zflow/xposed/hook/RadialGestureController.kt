@@ -1,5 +1,6 @@
 package io.relimus.zflow.xposed.hook
 
+import io.relimus.zflow.gesture.radial.RadialTriggerArea
 import android.content.Context
 import android.os.SystemClock
 import android.view.Display
@@ -59,7 +60,7 @@ internal class RadialGestureController(
         var radialFlagCache: Boolean?
         var radialFlagAt: Long
         var radialFlagRetryAt: Long
-        var radialTriggerConfig: RadialTriggerSettings.Config
+        var radialTriggerConfig: RadialTriggerArea.Config
         var radialTriggerRetryAt: Long
         var activeGestureHandler: Any?
 
@@ -120,7 +121,7 @@ internal class RadialGestureController(
      * 读失败时沿用上一次成功的值，并在 3 秒内不再重试：这个调用点就在 ACTION_DOWN
      * 里，每条手势都撞一次不可用的 Provider 会直接拖慢输入分发。
      */
-    private fun triggerConfig(context: Context): io.relimus.zflow.providers.RadialTriggerSettings.Config {
+    private fun triggerConfig(context: Context): RadialTriggerArea.Config {
         val now = SystemClock.uptimeMillis()
         if (now < host.radialTriggerRetryAt) return host.radialTriggerConfig
         val value = runCatching { RemoteSettings.getRadialTrigger(context) }.getOrNull()

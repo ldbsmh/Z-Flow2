@@ -1,5 +1,6 @@
 package io.relimus.zflow.ui.radial_area
 
+import io.relimus.zflow.gesture.radial.RadialTriggerArea
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -40,7 +41,7 @@ internal class TriggerAreaOverlay(context: Context) {
         bounds.width().toFloat() to bounds.height().toFloat()
     }.getOrNull()
 
-    fun show(config: RadialTriggerSettings.Config): Boolean {
+    fun show(config: RadialTriggerArea.Config): Boolean {
         val wm = windowManager ?: return false
         if (!available) return false
         if (attached) {
@@ -84,7 +85,7 @@ internal class TriggerAreaOverlay(context: Context) {
         return true
     }
 
-    fun update(config: RadialTriggerSettings.Config) {
+    fun update(config: RadialTriggerArea.Config) {
         view?.config = config
     }
 
