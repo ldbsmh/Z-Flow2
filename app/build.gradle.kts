@@ -145,3 +145,39 @@ dependencies {
     // 纯 JVM 安全策略：UID 信任、能力令牌、请求准入闸门
     implementation(project(":zflow-core"))
 }
+
+// 阶段 8 的架构边界检查：
+// app 源码不得引用 ncengine 的 rules 内部包（dev.local.sunwindowdemo.features.*），
+// 也不得直接引用 window-core / audio-core / diagnostics-core 的 core 实现——
+// 这些只能由 runtime/ncengine 适配器消费，app 只看 contracts 与各库的对外门面。
+// （zflow-core 是 app 自己的纯策略库，允许直接引用。）
+val verifyFeatureBoundaries by tasks.registering {
+    group = "verification"
+    description = "检查 app 源码是否越过 feature-ports 边界"
+    // 只禁「实现包」：gesture.radial / zflow.core 是 app 的对外门面（RadialGeometry 等仍可被视图调用）。
+    val forbidden = listOf("dev.local.sunwindowdemo.features", "io.relimus.zflow.audio.core",
+        "dev.local.sunwindowdemo.Geometry", "dev.local.sunwindowdemo.WindowControl",
+        "dev.local.sunwindowdemo.WindowPolicy", "dev.local.sunwindowdemo.WindowPresentation",
+        "dev.local.sunwindowdemo.WindowAdmission", "dev.local.sunwindowdemo.WindowLifecycle",
+        "dev.local.sunwindowdemo.WindowRecoveryPolicy", "dev.local.sunwindowdemo.WindowHistory",
+        "dev.local.sunwindowdemo.WindowNavigation", "dev.local.sunwindowdemo.LaunchCoverFlow",
+        "dev.local.sunwindowdemo.MiniMagnet", "dev.local.sunwindowdemo.MotionStyle",
+        "dev.local.sunwindowdemo.OpenWaitState", "dev.local.sunwindowdemo.RotationGate",
+        "dev.local.sunwindowdemo.GestureGate", "dev.local.sunwindowdemo.GestureMath",
+        "dev.local.sunwindowdemo.StateTransition")
+    val srcDir = layout.projectDirectory.dir("src/main/java")
+    doLast {
+        var bad = 0
+        srcDir.asFile.walkTopDown().filter { it.isFile && (it.name.endsWith(".kt") || it.name.endsWith(".java")) }.forEach { f ->
+            val text = f.readText()
+            forbidden.forEach { token ->
+                if (text.contains(token)) {
+                    logger.error("forbidden reference '$token' in ${f.relativeTo(srcDir.asFile)}")
+                    bad++
+                }
+            }
+        }
+        if (bad > 0) throw GradleException("feature boundary violations: $bad")
+        logger.lifecycle("verifyFeatureBoundaries OK")
+    }
+}
