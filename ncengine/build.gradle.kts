@@ -41,4 +41,6 @@ dependencies {
     compileOnly(files("libs/libxposed-api-101.0.1.jar"))
     // system_server 内部类（SurfaceControl/WindowState 等）的编译桩，不打包。
     compileOnly(files("libs/hidden-stubs.jar"))
+    // 小窗规则的值部分：几何、准入、呈现、生命周期、恢复判定（纯 JVM，无 Android 依赖）
+    implementation(project(":window-core"))
 }

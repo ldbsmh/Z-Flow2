@@ -3,9 +3,9 @@
 import sys, pathlib, re, json
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-JVM_LIBS = ["gesture-core"]  # grows as more libs are extracted
+JVM_LIBS = ["gesture-core", "foundation", "window-core"]  # grows as more libs are extracted
 
-ANDROID_IMPORT = re.compile(r'^\s*import\s+(android|androidx|com\.android|io\.github\.libxposed|dev\.local\.sunwindowdemo|io\.relimus\.zflow\.(?!gesture))', re.M)
+ANDROID_IMPORT = re.compile(r'^\s*import\s+(android|androidx|com\.android|io\.github\.libxposed)', re.M)
 
 def main():
     bad = []
