@@ -1559,12 +1559,17 @@ final class WindowEngine {
         };
     }
     private void state(Session s,String target) throws Exception {
-        if(s.entering)return;
-        if("normal".equals(target)&&s.decoration!=null)s.decoration.enableDim();
-        Session displaced=occupySlot(s,target);
+        // 判什么（入场中忽略 / 要不要建 dim / 起始 bar）由 window-core 的 StateTransition 给出，
+        // 这里只负责在同一把锁里读事实、应用决定、再动系统对象。
+        StateTransition.Request request=new StateTransition.Request(target,s.entering,
+            s.decoration!=null,s.placement!=null,s.frame,s.edgeHidden);
+        StateTransition.Decision decision=StateTransition.decide(request,s.barAlpha);
+        if(decision.dispose())return;
+        if(decision.enableDim())s.decoration.enableDim();
+        Session displaced=decision.displaced()?occupySlot(s,target):null;
         if(displaced!=null)finishGroup(displaced,false,"替换"+("mini".equals(target)?"迷你窗":"默认窗"));
-        float startBar="mini".equals(s.frame)?0:s.barAlpha;
-        if("mini".equals(s.frame)&&!s.edgeHidden)s.miniPlacement=s.placement;
+        float startBar=decision.startBar();
+        if(StateTransition.rememberMiniPlacement(request))s.miniPlacement=s.placement;
         s.edgeHidden=false;s.frame=target;s.animationRev++;s.fullTransition=false;s.radiusFactor=1;
         Geometry.Placement start=s.placement;
         if(start==null){refresh(s);report("STATE");return;}

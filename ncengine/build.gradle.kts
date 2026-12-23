@@ -45,4 +45,6 @@ dependencies {
     implementation(project(":window-core"))
     // 开窗请求/结果的契约类型（OpenResult / LaunchRequest / WindowBackend）
     implementation(project(":contracts"))
+    // 小窗静音的需求/状态判定（audio-core，可 JVM 测试）
+    implementation(project(":audio-core"))
 }

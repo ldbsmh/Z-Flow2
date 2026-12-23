@@ -24,8 +24,10 @@ final class WindowAudio {
     private final Method uid,id,proxy,apply;
     private final VolumeShaper.Configuration mute,reference;
     private final VolumeShaper.Operation terminate;
-    private final Set<Integer> muted=ConcurrentHashMap.newKeySet();
-    private final Map<Integer,AudioPlaybackConfiguration> shaped=new HashMap<>();
+    /** 静音需求与已压播放器的判定移到 audio-core 的 MuteState（可 JVM 测试）。 */
+    private final io.relimus.zflow.audio.core.MuteState state=new io.relimus.zflow.audio.core.MuteState();
+    /** 已压播放器对应的原生对象；与 state 的记录一一对应。 */
+    private final Map<Integer,AudioPlaybackConfiguration> shapedObjects=new HashMap<>();
     private boolean registered;
     private final AudioManager.AudioPlaybackCallback callback=new AudioManager.AudioPlaybackCallback(){
         @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs){sync(configs);}
@@ -59,18 +61,18 @@ final class WindowAudio {
         try{WindowAudio result=new WindowAudio(context,handler,log);log.accept("WINDOW_AUDIO_READY native per-UID volume shaper");return result;}
         catch(Exception|LinkageError e){log.accept("WINDOW_AUDIO_UNAVAILABLE "+FrameworkAccess.reason(e));return null;}
     }
-    boolean isMuted(int clientUid){return muted.contains(clientUid);}
+    boolean isMuted(int clientUid){return state.isMuted(clientUid);}
     boolean setMuted(int clientUid,boolean value){
         if(clientUid<android.os.Process.FIRST_APPLICATION_UID)return false;
         try{
             if(value){
                 if(!registered){audio.registerAudioPlaybackCallback(callback,handler);registered=true;}
-                muted.add(clientUid);
-            }else muted.remove(clientUid);
+                state.mute(clientUid);
+            }else state.release(clientUid);
             sync(audio.getActivePlaybackConfigurations());
             log.accept("WINDOW_AUDIO uid="+clientUid+" muted="+value);return true;
         }catch(RuntimeException e){
-            muted.remove(clientUid);sync(List.of());
+            state.release(clientUid);sync(List.of());
             log.accept("WINDOW_AUDIO_FAILED "+FrameworkAccess.reason(e));return false;
         }
     }
@@ -80,22 +82,30 @@ final class WindowAudio {
     }
     private void sync(List<AudioPlaybackConfiguration> configs){
         Map<Integer,AudioPlaybackConfiguration> live=new HashMap<>();
+        Map<Integer,Integer> livePlayers=new HashMap<>();
         try{
             for(AudioPlaybackConfiguration config:configs){
-                int player=(Integer)id.invoke(config);live.put(player,config);
-                if(!muted.contains((Integer)uid.invoke(config))||shaped.containsKey(player))continue;
-                try{shape(config,true);shaped.put(player,config);}
-                catch(Exception e){log.accept("WINDOW_AUDIO_PLAYER_FAILED player="+player+" "+FrameworkAccess.reason(e));}
+                int player=(Integer)id.invoke(config);
+                live.put(player,config);
+                livePlayers.put(player,(Integer)uid.invoke(config));
             }
-            for(Iterator<Map.Entry<Integer,AudioPlaybackConfiguration>> it=shaped.entrySet().iterator();it.hasNext();){
-                Map.Entry<Integer,AudioPlaybackConfiguration> entry=it.next();
-                if(live.containsKey(entry.getKey())&&muted.contains((Integer)uid.invoke(entry.getValue())))continue;
-                try{shape(entry.getValue(),false);}
-                catch(Exception e){log.accept("WINDOW_AUDIO_RELEASED_PLAYER player="+entry.getKey()+" "+FrameworkAccess.reason(e));}
-                it.remove();
+            for(io.relimus.zflow.audio.core.MuteState.Op op:state.plan(livePlayers)){
+                if(op.kind()==io.relimus.zflow.audio.core.MuteState.Op.Kind.MUTE){
+                    AudioPlaybackConfiguration config=live.get(op.playerId());
+                    if(config==null)continue;
+                    try{shape(config,true);state.committedMute(op.playerId(),op.uid());shapedObjects.put(op.playerId(),config);}
+                    catch(Exception e){log.accept("WINDOW_AUDIO_PLAYER_FAILED player="+op.playerId()+" "+FrameworkAccess.reason(e));}
+                }else{
+                    AudioPlaybackConfiguration config=shapedObjects.get(op.playerId());
+                    if(config==null){state.committedRelease(op.playerId());continue;}
+                    try{shape(config,false);}
+                    catch(Exception e){log.accept("WINDOW_AUDIO_RELEASED_PLAYER player="+op.playerId()+" "+FrameworkAccess.reason(e));}
+                    shapedObjects.remove(op.playerId());
+                    state.committedRelease(op.playerId());
+                }
             }
         }catch(Exception e){log.accept("WINDOW_AUDIO_SYNC_FAILED "+FrameworkAccess.reason(e));}
-        if(muted.isEmpty()&&registered){
+        if(!state.shouldListen()&&registered){
             try{audio.unregisterAudioPlaybackCallback(callback);registered=false;}
             catch(RuntimeException e){log.accept("WINDOW_AUDIO_UNREGISTER_FAILED "+FrameworkAccess.reason(e));}
         }
