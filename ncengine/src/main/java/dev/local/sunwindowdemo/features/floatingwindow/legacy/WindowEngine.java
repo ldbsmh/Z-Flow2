@@ -1498,7 +1498,7 @@ final class WindowEngine {
         float startAlpha=show?1:s.opacity,startBar=show?1:s.barAlpha;
         float durationScale=android.provider.Settings.Global.getFloat(context.getContentResolver(),
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);
-        final long duration=Math.max(0,Math.round(240_000_000L*durationScale));
+        final long duration=VisibilityMotion.durationNs(durationScale);
         report(show?"APPEARING":"CLOSING");
         frames.postFrameCallback(new Choreographer.FrameCallback(){
             long began=-1,lastFrame=-1,maxGap;int callbacks;
@@ -1507,13 +1507,13 @@ final class WindowEngine {
                 try{
                     synchronized(lock){
                         if(s.prioritySuspended||s.screenSuspended||s.rotation.active()||a.presentationLeashed(s.task)){
-                            if(began>=0&&lastFrame>=0)began+=now-lastFrame;
+                            began=VisibilityMotion.pausedBegan(now,began,lastFrame,true);
                             lastFrame=now;frames.postFrameCallback(this);return;
                         }
                         if(began<0)began=now;
                         if(lastFrame>=0)maxGap=Math.max(maxGap,now-lastFrame);lastFrame=now;
-                        float t=duration==0?1:Math.min(1,(float)(now-began)/duration);
-                        float progress=modeCurve.getInterpolation(show?t:1-t);
+                        float t=VisibilityMotion.linearProgress(show,now,began,duration);
+                        float progress=modeCurve.getInterpolation(t);
                         MotionStyle.Visibility sample=MotionStyle.visibility(target,progress);
                         s.placement=show?target:sample.placement();s.opacity=startAlpha*sample.alpha();s.barAlpha=startBar*sample.alpha();
                         renderFrame(s);callbacks++;
@@ -1635,7 +1635,8 @@ final class WindowEngine {
         float durationScale=android.provider.Settings.Global.getFloat(context.getContentResolver(),
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);
         boolean modeChange=startBar!=endBar;
-        final long duration=Math.max(0,Math.round((full||modeChange?320:336)*1_000_000L*durationScale));
+        final long duration=VisibilityMotion.durationNs(
+            VisibilityMotion.animateBaseNs(full,modeChange),durationScale);
         final android.animation.TimeInterpolator curve=full||modeChange?modeCurve:new android.view.animation.AccelerateDecelerateInterpolator();
         frames.postFrameCallback(new Choreographer.FrameCallback(){
             long began=-1,lastFrame=-1;
