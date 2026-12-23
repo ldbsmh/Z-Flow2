@@ -29,8 +29,10 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        // 真机构建用 Java 21（AGP 9 要求）；只有 JDK 17 的沙盒可传 -Pzflow.jdk17=true 降级验证。
+        val jdk17 = providers.gradleProperty("zflow.jdk17").orNull == "true"
+        sourceCompatibility = if (jdk17) JavaVersion.VERSION_17 else JavaVersion.VERSION_21
+        targetCompatibility = if (jdk17) JavaVersion.VERSION_17 else JavaVersion.VERSION_21
     }
 }
 
