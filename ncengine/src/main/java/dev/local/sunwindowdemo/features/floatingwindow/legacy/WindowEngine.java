@@ -1417,16 +1417,20 @@ final class WindowEngine {
         Session s=active;
         if(s==null||lock==null||handler==null)return null;
         try{synchronized(lock){
-            if(active!=s||recovering||s.restoring||s.closing||s.transitioning||s.fullTransition||s.parked
-                ||s.prioritySuspended||s.screenSuspended||pendingStart!=null||!"normal".equals(s.frame)||!s.lease.isBinderAlive()
-                ||context.getSystemService(KeyguardManager.class).isKeyguardLocked()
-                ||!context.getSystemService(PowerManager.class).isInteractive()||s.returnTo!=null&&returnTarget(s)==null)return null;
+            // 准入判定在 window-core 的 BackRootPolicy（JVM 可测）；这里只采样事实。
+            if(!BackRootPolicy.eligible(new BackRootPolicy.Facts(
+                true,active==s,recovering,s.restoring,s.closing,s.transitioning,s.fullTransition,s.parked,
+                s.prioritySuspended,s.screenSuspended,pendingStart!=null,s.frame,s.lease.isBinderAlive(),
+                context.getSystemService(KeyguardManager.class).isKeyguardLocked(),
+                context.getSystemService(PowerManager.class).isInteractive(),
+                s.returnTo!=null&&returnTarget(s)==null)))return null;
             Object top=a.call(s.task,"topRunningActivity"),first=a.call(s.task,"getRootActivity");
-            if(top==null||top!=first||(Boolean)a.field(top,"finishing"))return null;
+            if(!BackRootPolicy.sameTop(top!=null,top==first,top!=null&&(Boolean)a.field(top,"finishing")))return null;
             Object display=a.call(s.task,"getDisplayContent");
             Object focus=display==null?null:a.field(display,"mCurrentFocus");
-            if(focus==null||a.call(focus,"getTask")!=s.task||a.field(focus,"mActivityRecord")!=top
-                ||a.call(top,"findMainWindow",new Class<?>[]{boolean.class},false)!=focus)return null;
+            if(!BackRootPolicy.focusOnWindow(focus!=null,focus!=null&&a.call(focus,"getTask")==s.task,
+                focus!=null&&a.field(focus,"mActivityRecord")==top,
+                focus!=null&&a.call(top,"findMainWindow",new Class<?>[]{boolean.class},false)==focus))return null;
             Object ime=a.call(display,"getImeWindow");if(ime!=null&&a.bool(ime,"isVisible"))return null;
             return new BackRoot(top,focus,display,a.integer(top,"getUid"),s.taskId);
         }}catch(Exception e){log.accept("LINKED_BACK_ROOT_FAILED "+FrameworkAccess.reason(e));return null;}
