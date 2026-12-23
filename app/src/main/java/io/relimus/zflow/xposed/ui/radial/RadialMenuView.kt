@@ -1,11 +1,5 @@
 package io.relimus.zflow.xposed.ui.radial
 
-import io.relimus.zflow.gesture.radial.RadialGeometry
-import io.relimus.zflow.gesture.radial.RadialLayout
-import io.relimus.zflow.gesture.radial.RadialLayoutSpec
-import io.relimus.zflow.gesture.radial.RadialMetrics
-import io.relimus.zflow.gesture.radial.RadialMotion
-
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -20,6 +14,11 @@ import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.LinearInterpolator
+import io.relimus.zflow.gesture.radial.RadialGeometry
+import io.relimus.zflow.gesture.radial.RadialLayout
+import io.relimus.zflow.gesture.radial.RadialLayoutSpec
+import io.relimus.zflow.gesture.radial.RadialMetrics
+import io.relimus.zflow.gesture.radial.RadialMotion
 
 /**
  * 轮盘条目。[icon] 已经是按圆盘内径预渲染好的圆形位图。

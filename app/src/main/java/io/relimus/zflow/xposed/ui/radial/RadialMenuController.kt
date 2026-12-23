@@ -1,10 +1,5 @@
 package io.relimus.zflow.xposed.ui.radial
 
-import io.relimus.zflow.gesture.radial.RadialCorner
-import io.relimus.zflow.gesture.radial.RadialGeometry
-import io.relimus.zflow.gesture.radial.RadialLayoutSpec
-import io.relimus.zflow.gesture.radial.RadialMotion
-
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -19,6 +14,10 @@ import io.relimus.zflow.providers.FreeformAppsProvider
 import io.relimus.zflow.providers.ProviderAccess
 import java.lang.ref.WeakReference
 import java.util.Collections
+import io.relimus.zflow.gesture.radial.RadialCorner
+import io.relimus.zflow.gesture.radial.RadialGeometry
+import io.relimus.zflow.gesture.radial.RadialLayoutSpec
+import io.relimus.zflow.gesture.radial.RadialMotion
 
 /**
  * 把轮盘接到 Launcher 视图树上，并负责取数据、取图标、交出选中项。
