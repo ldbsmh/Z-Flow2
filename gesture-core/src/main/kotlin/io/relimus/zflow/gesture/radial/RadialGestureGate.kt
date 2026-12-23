@@ -1,4 +1,4 @@
-package io.relimus.zflow.xposed.ui.radial
+package io.relimus.zflow.gesture.radial
 
 import kotlin.math.abs
 
@@ -12,7 +12,7 @@ import kotlin.math.abs
  * 状态迁移：IDLE → ARMED（底角按下）→ REVEALED（越过阈值且落在扇形内）→ DONE（已提交/已取消）。
  * 任何异常路径都走 [reset]，保证下一个 ACTION_DOWN 是干净状态。
  */
-internal class RadialGestureGate(
+public class RadialGestureGate(
     private val revealSlopPx: Float,
 ) {
 

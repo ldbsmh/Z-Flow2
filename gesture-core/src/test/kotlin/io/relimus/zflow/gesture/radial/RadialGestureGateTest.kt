@@ -1,4 +1,4 @@
-package io.relimus.zflow.xposed.ui.radial
+package io.relimus.zflow.gesture.radial
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

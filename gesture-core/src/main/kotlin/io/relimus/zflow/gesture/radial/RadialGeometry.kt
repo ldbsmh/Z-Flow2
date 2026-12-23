@@ -1,4 +1,4 @@
-package io.relimus.zflow.xposed.ui.radial
+package io.relimus.zflow.gesture.radial
 
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -12,7 +12,7 @@ enum class RadialCorner {
     BOTTOM_RIGHT,
 }
 
-internal data class RadialPoint(val x: Float, val y: Float)
+public data class RadialPoint(val x: Float, val y: Float)
 
 /**
  * 一次布局的结果。
@@ -23,7 +23,7 @@ internal data class RadialPoint(val x: Float, val y: Float)
  * [itemCenters] 与业务列表一一对应（索引 0 是最外侧、最靠近竖直线的那格），
  * [itemAngles] 是每个槽位的中心角（数学角，y 轴向上为正，单位度）。
  */
-internal data class RadialLayout(
+public data class RadialLayout(
     val corner: RadialCorner,
     val origin: RadialPoint,
     val radius: Float,
@@ -48,7 +48,7 @@ internal data class RadialLayout(
  * - 提供 [RadialLayout] 之外的迟滞半径（keepRadius）给调用方，
  *   需要在相邻两格边界稳定时传入，不需要时传 0 即为「离开即换格」。
  */
-internal object RadialGeometry {
+public object RadialGeometry {
 
     /** 扇形总张角。90° 会让最外侧一格贴住竖直线，留 6° 呼吸空间。 */
     const val DEFAULT_SWEEP_DEGREES = 84f

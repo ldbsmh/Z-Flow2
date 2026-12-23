@@ -1,4 +1,4 @@
-package io.relimus.zflow.xposed.ui.radial
+package io.relimus.zflow.gesture.radial
 
 import kotlin.math.PI
 import kotlin.math.max
@@ -12,7 +12,7 @@ import kotlin.math.sin
  * [shares] 是每环的格子数（下标 0 = 最内环），绘制必须用它而不是重新分配，
  * 否则格数与半径对不上，环内就会挤在一起。
  */
-internal data class RadialMetrics(
+public data class RadialMetrics(
     val radius: Float,
     val iconDiameter: Float,
     val outerRadius: Float,
@@ -45,7 +45,7 @@ internal data class RadialMetrics(
  * 第 2 步刻意不用「容量整除」的贪心：贪心在 4 个时会给出一环 1 个、
  * 二环 3 个的细长布局，内环孤零零一个圆看起来像画错了。
  */
-internal object RadialLayoutSpec {
+public object RadialLayoutSpec {
 
     /** 圆盘理想直径，与 GestureEVO 的圆形按钮尺度对齐。 */
     const val BASE_ICON_DP = 56f
@@ -81,7 +81,7 @@ internal object RadialLayoutSpec {
      * 圆心若与真实布局差几十像素，同一个点上算出的角度会差好几度，
      * 底角横滑就有机会混进「在扇形内」。
      */
-    internal const val CORNER_INSET_DP = 8f
+    public const val CORNER_INSET_DP = 8f
 
     /** 单弧能舒服排下的最大条目数，再往上分两环。 */
     private const val SINGLE_RING_MAX = 3

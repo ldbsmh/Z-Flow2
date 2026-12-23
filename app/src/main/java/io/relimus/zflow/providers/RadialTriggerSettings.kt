@@ -3,6 +3,7 @@ package io.relimus.zflow.providers
 import android.content.Context
 import android.content.SharedPreferences
 import io.relimus.zflow.app.ZFlow
+import io.relimus.zflow.gesture.radial.RadialTriggerArea
 
 /**
  * 轮盘触发区域。
@@ -40,7 +41,7 @@ object RadialTriggerSettings {
      *
      * 镜像打开后左下角同样可用，所以左手用户不需要改任何设置。
      */
-    const val DEFAULT_CENTER_X = 91
+    val DEFAULT_CENTER_X: Int get() = RadialTriggerArea.DEFAULT_CENTER_X
 
     /**
      * 旧版本的默认值（左下角）。
@@ -50,14 +51,14 @@ object RadialTriggerSettings {
      * [KEY_CENTER_X_MIGRATED] 标记 —— 迁移只发生一次，之后 9 就是普通值，
      * 用户手动拖回左边也不会再被搬走。
      */
-    const val LEGACY_DEFAULT_CENTER_X = 9
+    val LEGACY_DEFAULT_CENTER_X: Int get() = RadialTriggerArea.LEGACY_DEFAULT_CENTER_X
 
-    const val DEFAULT_CENTER_Y = 95
-    const val DEFAULT_WIDTH = 20
-    const val DEFAULT_HEIGHT = 12
+    val DEFAULT_CENTER_Y: Int get() = RadialTriggerArea.DEFAULT_CENTER_Y
+    val DEFAULT_WIDTH: Int get() = RadialTriggerArea.DEFAULT_WIDTH
+    val DEFAULT_HEIGHT: Int get() = RadialTriggerArea.DEFAULT_HEIGHT
 
-    const val MIN_CENTER_X = 0
-    const val MAX_CENTER_X = 100
+    val MIN_CENTER_X: Int get() = RadialTriggerArea.MIN_CENTER_X
+    val MAX_CENTER_X: Int get() = RadialTriggerArea.MAX_CENTER_X
 
     /**
      * 纵向位置只允许在下半屏。
@@ -66,117 +67,23 @@ object RadialTriggerSettings {
      * 允许把触发区摆到屏幕上半部分，等于允许配出一个「按下去什么都没」的区域，
      * 这种「能配但没用」的选项比不给更糟。
      */
-    const val MIN_CENTER_Y = 50
-    const val MAX_CENTER_Y = 100
+    val MIN_CENTER_Y: Int get() = RadialTriggerArea.MIN_CENTER_Y
+    val MAX_CENTER_Y: Int get() = RadialTriggerArea.MAX_CENTER_Y
 
     /** 宽度下限 6%：再窄就只有二十来像素，滑进去的概率太低。 */
-    const val MIN_WIDTH = 6
-    const val MAX_WIDTH = 60
-    const val MIN_HEIGHT = 4
-    const val MAX_HEIGHT = 40
+    val MIN_WIDTH: Int get() = RadialTriggerArea.MIN_WIDTH
+    val MAX_WIDTH: Int get() = RadialTriggerArea.MAX_WIDTH
+    val MIN_HEIGHT: Int get() = RadialTriggerArea.MIN_HEIGHT
+    val MAX_HEIGHT: Int get() = RadialTriggerArea.MAX_HEIGHT
 
     /** 默认镜像：开箱即用是「两个底角都能起手」。 */
-    const val DEFAULT_MIRROR = true
+    val DEFAULT_MIRROR: Boolean get() = RadialTriggerArea.DEFAULT_MIRROR
 
-    /** 屏幕坐标系下的一块矩形（px）。 */
-    data class Area(
-        val left: Float,
-        val top: Float,
-        val right: Float,
-        val bottom: Float,
-    ) {
-        val centerX: Float get() = (left + right) * 0.5f
-        val centerY: Float get() = (top + bottom) * 0.5f
-        val width: Float get() = right - left
-        val height: Float get() = bottom - top
-
-        fun contains(x: Float, y: Float): Boolean =
-            x >= left && x <= right && y >= top && y <= bottom
-    }
-
-    /**
-     * 一次命中的结果。
-     *
-     * [originInsetX] / [originInsetY] 直接就是轮盘圆心的内缩量：
-     * 圆心放在触发区的中心，扇形再从这里朝屏幕内上方张开，
-     * 于是「把触发区挪到哪，轮盘就从哪展开」，不需要再单独配一个锚点。
-     */
-    data class Hit(
-        val area: Area,
-        val leftSide: Boolean,
-        val originInsetX: Float,
-        val originInsetY: Float,
-    )
-
-    data class Config(
-        val centerXPercent: Int = DEFAULT_CENTER_X,
-        val centerYPercent: Int = DEFAULT_CENTER_Y,
-        val widthPercent: Int = DEFAULT_WIDTH,
-        val heightPercent: Int = DEFAULT_HEIGHT,
-        val mirror: Boolean = DEFAULT_MIRROR,
-    ) {
-
-        /** 用户配置的这块区（未镜像）。 */
-        fun area(widthPx: Float, heightPx: Float): Area {
-            val w = widthPx.takeIf { it.isFinite() && it > 0f } ?: 1f
-            val h = heightPx.takeIf { it.isFinite() && it > 0f } ?: 1f
-            val halfW = w * widthPercent / 200f
-            val halfH = h * heightPercent / 200f
-            val cx = w * centerXPercent / 100f
-            val cy = h * centerYPercent / 100f
-            return Area(
-                left = (cx - halfW).coerceAtLeast(0f),
-                top = (cy - halfH).coerceAtLeast(0f),
-                right = (cx + halfW).coerceAtMost(w),
-                bottom = (cy + halfH).coerceAtMost(h),
-            )
-        }
-
-        /** 镜像区：以屏幕中轴线对称。 */
-        fun mirrored(widthPx: Float, heightPx: Float): Area {
-            val base = area(widthPx, heightPx)
-            return Area(
-                left = (widthPx - base.right).coerceAtLeast(0f),
-                top = base.top,
-                right = (widthPx - base.left).coerceAtMost(widthPx),
-                bottom = base.bottom,
-            )
-        }
-
-        fun areas(widthPx: Float, heightPx: Float): List<Area> {
-            val primary = area(widthPx, heightPx)
-            if (!mirror) return listOf(primary)
-            val flipped = mirrored(widthPx, heightPx)
-            // 居中且不贴边时两块区可能重合：只留一块，避免同一个点被数两次。
-            if (flipped.left == primary.left && flipped.right == primary.right) {
-                return listOf(primary)
-            }
-            return listOf(primary, flipped)
-        }
-
-        /** 命中判定；返回扇形要依附的那一侧和圆心内缩量。 */
-        fun hit(x: Float, y: Float, widthPx: Float, heightPx: Float): Hit? {
-            if (!x.isFinite() || !y.isFinite()) return null
-            if (widthPx <= 0f || heightPx <= 0f) return null
-            val hit = areas(widthPx, heightPx).firstOrNull { it.contains(x, y) } ?: return null
-            val leftSide = hit.centerX <= widthPx / 2f
-            val insetX = if (leftSide) hit.centerX else widthPx - hit.centerX
-            return Hit(
-                area = hit,
-                leftSide = leftSide,
-                originInsetX = insetX.coerceAtLeast(0f),
-                originInsetY = (heightPx - hit.centerY).coerceAtLeast(0f),
-            )
-        }
-
-        fun sanitized(): Config = Config(
-            centerXPercent = centerXPercent.coerceIn(MIN_CENTER_X, MAX_CENTER_X),
-            centerYPercent = centerYPercent.coerceIn(MIN_CENTER_Y, MAX_CENTER_Y),
-            widthPercent = widthPercent.coerceIn(MIN_WIDTH, MAX_WIDTH),
-            heightPercent = heightPercent.coerceIn(MIN_HEIGHT, MAX_HEIGHT),
-            mirror = mirror,
-        )
-    }
+    // 值类型定义在 gesture-core（io.relimus.zflow.gesture.radial.RadialTriggerArea），
+    // 这里只保留 SharedPreferences 读写。类型别名让 app 内原有调用点保持原样。
+    typealias Area = RadialTriggerArea.Area
+    typealias Hit = RadialTriggerArea.Hit
+    typealias Config = RadialTriggerArea.Config
 
     /** 进程内读取（App 进程用）。被 hook 的进程请走 [RemoteSettings]。 */
     fun read(context: Context): Config {

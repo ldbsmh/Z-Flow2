@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 rootProject.name = "Z-Flow2"
 include(":app")
 include(":ncengine")
+include(":gesture-core")

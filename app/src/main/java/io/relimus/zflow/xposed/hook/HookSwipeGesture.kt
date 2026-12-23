@@ -33,8 +33,8 @@ import io.relimus.zflow.providers.RemoteSettings
 import io.relimus.zflow.utils.cast
 import io.relimus.zflow.xposed.hook.utils.InputPilfer
 import io.relimus.zflow.xposed.hook.utils.XLog
-import io.relimus.zflow.xposed.ui.radial.RadialCorner
-import io.relimus.zflow.xposed.ui.radial.RadialGestureGate
+import io.relimus.zflow.gesture.radial.RadialCorner
+import io.relimus.zflow.gesture.radial.RadialGestureGate
 import io.relimus.zflow.xposed.ui.radial.RadialItem
 import io.relimus.zflow.xposed.ui.radial.RadialMenuController
 import io.relimus.zflow.xposed.ui.radial.RadialTrace

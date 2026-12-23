@@ -1,4 +1,4 @@
-package io.relimus.zflow.xposed.ui.radial
+package io.relimus.zflow.gesture.radial
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -189,7 +189,7 @@ class RadialLayoutSpecTest {
      */
     @Test
     fun defaultTriggerAreaStillLeavesARoomyWheel() {
-        val config = io.relimus.zflow.providers.RadialTriggerSettings.Config()
+        val config = RadialTriggerArea.Config()
         val hit = config.hit(40f, 3150f, 1440f, 3200f)
         assertTrue("默认触发区必须能命中左下角", hit != null)
 

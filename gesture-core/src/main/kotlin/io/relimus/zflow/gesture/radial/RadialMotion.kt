@@ -1,4 +1,4 @@
-package io.relimus.zflow.xposed.ui.radial
+package io.relimus.zflow.gesture.radial
 
 /**
  * 入场的可测采样结果。
@@ -6,7 +6,7 @@ package io.relimus.zflow.xposed.ui.radial
  * 视图只负责把 [RadialEntryFrame] 画出来，曲线本身与 View 无关，
  * 因此可以在单测里逐帧断言（参照物：相邻帧必须单调、端点必须精确）。
  */
-internal data class RadialEntryFrame(
+public data class RadialEntryFrame(
     /** 整体不透明度 */
     val contentAlpha: Float,
     /** 扇形展开进度：0 = 收在角落，1 = 完全展开 */
@@ -17,7 +17,7 @@ internal data class RadialEntryFrame(
     val iconScale: Float,
 )
 
-internal data class RadialExitFrame(
+public data class RadialExitFrame(
     val contentAlpha: Float,
     val sweepProgress: Float,
     val plateScale: Float,
@@ -32,7 +32,7 @@ internal data class RadialExitFrame(
  * 2. 退场可以从当前帧接管，不需要读回 View 的中间态；
  * 3. 系统关闭动画时直接取 p = 1 即可，不需要额外的降级分支。
  */
-internal object RadialMotion {
+public object RadialMotion {
 
     const val ENTRY_DURATION_MS = 340L
     const val EXIT_DURATION_MS = 200L
@@ -110,7 +110,7 @@ internal object RadialMotion {
  * 横轴（时间）夹在 0..1，纵轴保留过冲 —— 这是回弹手感的关键，
  * 用二分法反查参数 t，20 次迭代对 60fps 的精度完全够用。
  */
-internal class CubicMotionCurve(
+public class CubicMotionCurve(
     private val x1: Float,
     private val y1: Float,
     private val x2: Float,
