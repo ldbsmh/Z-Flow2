@@ -933,7 +933,7 @@ object HookSwipeGesture {
                 }
 
                 try {
-                    handleGestureEnd(
+                    gestureEndCoordinator.handleGestureEnd(
                         handler = handler,
                         gestureState = gestureState,
                         homeTarget = homeTarget
@@ -1265,178 +1265,7 @@ object HookSwipeGesture {
         hintPresenter.showHint(handler)
     }
 
-    private fun handleGestureEnd(
-        handler: Any,
-        gestureState: Any,
-        homeTarget: Any
-    ) {
-        /*
-         * 轮盘已经接管过这次手势：无论如何都不再走「把当前应用变常窗」的老路径，
-         * 否则用户滑轮盘选中 A 应用，当前应用 B 也会被顺手开成小窗。
-         *
-         * 若轮盘真的启动了某个应用，把落点改成 HOME，避免源应用被手势带进
-         * 最近任务动画里和新开的小窗抢焦点；没选中任何东西时不动落点，
-         * 让 Launcher 按自己原本的语义收尾（通常就是回到桌面）。
-         */
-        if (radialUsedThisGesture || radialLaunchedThisGesture || RadialMenuController.isShowing) {
-            // ACTION_UP 可能没送达输入 Hook（Android 17），在这里补一次提交；
-            // finish() 保证与 ACTION_UP 那次互斥，不会重复启动。
-            radialController.commitRadialSelection(resolveLauncherContext(handler))
-            val launched = radialLaunchedThisGesture
-            radialController.clearRadialState()
-            hintCommittedThisGesture = false
-            releaseInDropTarget = false
-            hintDismissed = true
-            gestureArmed = false
-            hintPresenter.removeHint(immediate = true, reason = "radialConsumed")
-            if (launched) {
-                runCatching {
-                    XposedHelpers.callMethod(gestureState, "setEndTarget", homeTarget)
-                }.onFailure {
-                    XLog.e("$DEBUG_TAG radial setEndTarget failed", it)
-                }
-            }
-            lifecycleLog("GESTURE_END_RADIAL launched=$launched")
-            return
-        }
 
-        // Android 17：抬手 ACTION_UP 不再可靠地送达我们的输入 Hook，
-        // releaseInDropTarget（raw-motion 命中测试）恒为 false。
-        // 改以“提示框已展示（用户确实上滑到了提交区）”为准，
-        // 同时保留 raw-motion 命中作为附加条件但不强制。
-        //
-        // ⚠️ 这两个标记必须**先读后清零**（下面的赋值就是消费动作）。
-        // runOnceAtState 的回调在同一个手势里可能被触发两次，如果只在函数出口
-        // 或 finally 里清理，第二次进来仍会读到 true 再发一次广播 —— 用户看到的就是
-        // “一次上滑弹出两个小窗”。
-        val shouldLaunch = io.relimus.zflow.gesture.SwipeLaunchGate.shouldLaunch(
-            hintCommitted = hintCommittedThisGesture,
-            dropTargetShowing = dropTargetShowing,
-            releaseInDropTarget = releaseInDropTarget,
-        )
-        val commitByHint = hintCommittedThisGesture && dropTargetShowing
-
-        hintCommittedThisGesture = false
-        releaseInDropTarget = false
-
-        miniLog(
-            "gesture_end shouldLaunch=$shouldLaunch commitByHint=$commitByHint " +
-                "hintShowing=$dropTargetShowing releaseInDropTarget=$releaseInDropTarget"
-        )
-
-        lifecycleLog(
-            "GESTURE_END " +
-                "shouldLaunch=$shouldLaunch " +
-                "commitByHint=$commitByHint " +
-                "hintCommittedThisGesture=$hintCommittedThisGesture " +
-                "dropTargetShowing=$dropTargetShowing " +
-                "releaseInDropTarget=$releaseInDropTarget " +
-                "component=${
-                    runCatching {
-                        getRunningTask(handler)
-                            ?.let {
-                                XposedHelpers.callMethod(
-                                    it,
-                                    "getTopComponent"
-                                )
-                            }
-                    }.getOrNull()
-                }"
-        )
-
-        debugLog(
-            "GESTURE_END_ENTER " +
-                "handler=${identity(handler)} " +
-                "shouldLaunch=$shouldLaunch " +
-                stateSnapshot()
-        )
-
-        hintDismissed = true
-        gestureArmed = false
-        releaseInDropTarget = false
-        hintCommittedThisGesture = false
-
-        hintPresenter.removeHint(
-            immediate = true,
-            reason = "gestureEnd"
-        )
-
-        if (!shouldLaunch) {
-            return
-        }
-
-        val task =
-            getRunningTask(handler)
-                ?: return
-
-        val topComponent =
-            XposedHelpers.callMethod(
-                task,
-                "getTopComponent"
-            ).cast<ComponentName?>()
-                ?: return
-
-        val key =
-            XposedHelpers.getObjectField(
-                task,
-                "key"
-            )
-
-        val userId =
-            XposedHelpers.getIntField(
-                key,
-                "userId"
-            )
-
-        val taskId =
-            resolveTaskId(
-                task = task,
-                key = key
-            )
-
-        val recentsView =
-            ObjectUtil.getObjectUntilSuperclass(
-                handler,
-                "mRecentsView"
-            ) ?: return
-
-        val context =
-            XposedHelpers.callMethod(
-                recentsView,
-                "getContext"
-            ) as? Context
-                ?: return
-
-        if (
-            isBlacklisted(
-                context = context,
-                componentName = topComponent,
-                userId = userId
-            )
-        ) {
-            return
-        }
-
-        debugLog(
-            "LAUNCH_ACCEPTED " +
-                "component=$topComponent " +
-                "userId=$userId " +
-                "taskId=$taskId"
-        )
-
-        XposedHelpers.callMethod(
-            gestureState,
-            "setEndTarget",
-            homeTarget
-        )
-
-        miniLaunchScheduler.schedule(
-            context = context,
-            topComponent = topComponent,
-            userId = userId,
-            taskId = taskId
-        )
-    }
 
     /** 提示框的展示/收起/定位逻辑已搬到 HintPresenter；这里只保留一个实例。 */
     private val presenterHost: HintPresenter.Host = object : HintPresenter.Host {
@@ -1480,6 +1309,52 @@ object HookSwipeGesture {
     }
 
     private val hintPresenter = HintPresenter(presenterHost)
+
+    /** 手势收尾的协调在 GestureEndCoordinator；这里提供它需要的状态视图。 */
+    private val gestureEndHost: GestureEndCoordinator.Host = object : GestureEndCoordinator.Host {
+        override var radialUsedThisGesture: Boolean
+            get() = this@HookSwipeGesture.radialUsedThisGesture
+            set(value) { this@HookSwipeGesture.radialUsedThisGesture = value }
+        override var radialLaunchedThisGesture: Boolean
+            get() = this@HookSwipeGesture.radialLaunchedThisGesture
+            set(value) { this@HookSwipeGesture.radialLaunchedThisGesture = value }
+        override var hintCommittedThisGesture: Boolean
+            get() = this@HookSwipeGesture.hintCommittedThisGesture
+            set(value) { this@HookSwipeGesture.hintCommittedThisGesture = value }
+        override var releaseInDropTarget: Boolean
+            get() = this@HookSwipeGesture.releaseInDropTarget
+            set(value) { this@HookSwipeGesture.releaseInDropTarget = value }
+        override var hintDismissed: Boolean
+            get() = this@HookSwipeGesture.hintDismissed
+            set(value) { this@HookSwipeGesture.hintDismissed = value }
+        override var gestureArmed: Boolean
+            get() = this@HookSwipeGesture.gestureArmed
+            set(value) { this@HookSwipeGesture.gestureArmed = value }
+        override var dropTargetShowing: Boolean
+            get() = this@HookSwipeGesture.dropTargetShowing
+            set(value) { this@HookSwipeGesture.dropTargetShowing = value }
+
+        override val radialController: RadialGestureController
+            get() = this@HookSwipeGesture.radialController
+        override val hintPresenter: HintPresenter
+            get() = this@HookSwipeGesture.hintPresenter
+        override val miniLaunchScheduler: MiniLaunchScheduler
+            get() = this@HookSwipeGesture.miniLaunchScheduler
+
+        override fun resolveLauncherContext(handler: Any?): Context? =
+            this@HookSwipeGesture.resolveLauncherContext(handler)
+        override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
+        override fun resolveTaskId(task: Any, key: Any): Int = this@HookSwipeGesture.resolveTaskId(task, key)
+        override fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean =
+            this@HookSwipeGesture.isBlacklisted(context, componentName, userId)
+        override fun miniLog(message: String) = this@HookSwipeGesture.miniLog(message)
+        override fun lifecycleLog(message: String) = this@HookSwipeGesture.lifecycleLog(message)
+        override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
+        override fun identity(value: Any?): String = this@HookSwipeGesture.identity(value)
+        override fun stateSnapshot(): String = this@HookSwipeGesture.stateSnapshot()
+    }
+
+    private val gestureEndCoordinator = GestureEndCoordinator(gestureEndHost)
 
     /**
      * 触摸输入入口 Hook。
