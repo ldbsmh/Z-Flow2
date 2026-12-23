@@ -55,6 +55,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object HookSwipeGesture {
 
+    // 日志/身份函数在 SwipeLogging 对象里；这里保留同名包装，调用点不改。
+    private fun debugLog(message: String) = SwipeLogging.debugLog(message)
+    private fun lifecycleLog(message: String) = SwipeLogging.lifecycleLog(message)
+    private fun miniLog(message: String) = SwipeLogging.miniLog(message)
+    private fun reportUnavailable(operation: String, throwable: Throwable) = SwipeLogging.reportUnavailable(operation, throwable)
+    private fun identity(value: Any?): String = SwipeLogging.identity(value)
+
 
 
     /**
@@ -207,8 +214,6 @@ object HookSwipeGesture {
             HashSet<String>()
         )
 
-    private val unavailableErrorReported =
-        AtomicBoolean(false)
 
     // 进度分区枚举在 gesture-core 的 SwipeProgressZone。
 
@@ -378,25 +383,13 @@ object HookSwipeGesture {
     private var cachedSwipeContext: java.lang.ref.WeakReference<Context>? = null
 
 
-    private fun debugLog(message: String) {
-        if (!ENABLE_DIAGNOSTIC_LOGS) {
-            return
-        }
-        XposedBridge.log(
-            "[$DEBUG_TAG][${SystemClock.uptimeMillis()}] $message"
-        )
-    }
+
 
     /**
      * 关键节点日志。与 debugLog 一样受 ENABLE_DIAGNOSTIC_LOGS 控制，
      * 默认关闭。真实错误仍通过 reportUnavailable（XLog.e）输出到 LSPosed。
      */
-    private fun lifecycleLog(message: String) {
-        if (!ENABLE_DIAGNOSTIC_LOGS) {
-            return
-        }
-        XposedBridge.log("[$DEBUG_TAG][LIFECYCLE] $message")
-    }
+
 
     /**
      * 「上滑卡片开小窗」链路的 logcat 锚点（`adb logcat -s ZFlowMini`）。
@@ -408,47 +401,11 @@ object HookSwipeGesture {
      *
      * 每次手势最多三行，开销可以忽略，所以常开。
      */
-    private fun miniLog(message: String) {
-        runCatching { android.util.Log.i(MINI_TAG, message) }
-    }
 
-    private fun reportUnavailable(
-        operation: String,
-        throwable: Throwable
-    ) {
-        if (
-            !unavailableErrorReported.compareAndSet(
-                false,
-                true
-            )
-        ) {
-            return
-        }
 
-        XposedBridge.log(
-            "[ZFlowSwipe] unavailable at $operation: " +
-                "${throwable.javaClass.name}: " +
-                throwable.message.orEmpty()
-        )
 
-        XposedBridge.log(throwable)
-    }
 
-    private fun identity(value: Any?): String {
-        if (value == null) {
-            return "null"
-        }
 
-        return buildString {
-            append(value.javaClass.name)
-            append('@')
-            append(
-                Integer.toHexString(
-                    System.identityHashCode(value)
-                )
-            )
-        }
-    }
 
     private fun progressZone(
         progress: Float
