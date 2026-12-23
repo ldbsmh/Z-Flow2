@@ -29,6 +29,17 @@ import io.relimus.zflow.providers.RemoteSettings
 import io.relimus.zflow.utils.cast
 import io.relimus.zflow.xposed.hook.utils.InputPilfer
 import io.relimus.zflow.xposed.hook.utils.XLog
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.DEBUG_TAG
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.MINI_TAG
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.HINT_ANIM_DURATION
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.MINI_LAUNCH_DELAY_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.MINI_LAUNCH_DEBOUNCE_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.INIT_DEDUPLICATION_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.UPDATE_DEDUPLICATION_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.UPDATE_HEARTBEAT_INTERVAL_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.RADIAL_ARMED_TIMEOUT_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.RADIAL_REVEALED_TIMEOUT_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.FLAG_CACHE_TTL_MS
 import io.relimus.zflow.gesture.SwipeProgressZone
 import io.relimus.zflow.gesture.radial.RadialCorner
 import io.relimus.zflow.gesture.radial.RadialGestureGate
@@ -45,8 +56,6 @@ object HookSwipeGesture {
     private const val PROGRESS_SHOW_THRESHOLD = 3f
     private const val PROGRESS_HIDE_THRESHOLD = 2f
 
-    private const val HINT_ANIM_DURATION = 150L
-    private const val MINI_LAUNCH_DELAY_MS = 120L
 
     /**
      * 一次手势只允许产出一个窗口。
@@ -57,13 +66,9 @@ object HookSwipeGesture {
      * 这里用一个与 taskId 无关的时间闸门兜底：
      * [MINI_LAUNCH_DEBOUNCE_MS] 内的重复提交直接丢弃，只认第一次。
      */
-    private const val MINI_LAUNCH_DEBOUNCE_MS = 1_000L
 
-    private const val DEBUG_TAG =
-        "ZFlowSwipe-Diag"
 
     /** 卡片上滑开小窗链路的 logcat 锚点标签，跨进程统一用它过滤。 */
-    private const val MINI_TAG = "ZFlowMini"
 
     /*
      * 父类与子类的同一次 initStateCallbacks 调用可能均被 Hook。
@@ -75,15 +80,11 @@ object HookSwipeGesture {
      * 于是同一次上滑发出两次广播（表现为一次手势开两个小窗）。
      * 一个手势的完整生命周期远小于 600ms，取 600ms 只会合并同一次初始化。
      */
-    private const val INIT_DEDUPLICATION_MS = 600L
 
     /*
      * 父类与子类的 updateSysUiFlags Hook 可能在同一调用链中触发。
      */
-    private const val UPDATE_DEDUPLICATION_MS = 2L
 
-    private const val UPDATE_HEARTBEAT_INTERVAL_MS =
-        3_000L
 
     // 诊断日志总开关，默认关闭，避免刷屏
     private const val ENABLE_DIAGNOSTIC_LOGS = false
@@ -102,7 +103,6 @@ object HookSwipeGesture {
      * 扣久了等同于卡死。位移一旦越过判定阈值，MOVE 分支会立刻给出
      * 「展开」或「放弃」的结论，只有手指一直不动才会走到这个超时。
      */
-    private const val RADIAL_ARMED_TIMEOUT_MS = 2_000L
 
     /**
      * 轮盘已经展开后，无事件的最长时间（毫秒）。
@@ -113,7 +113,6 @@ object HookSwipeGesture {
      * 它和 InputDispatcher 的 5 秒并不冲突：ANR 的前提是「有事件送不进去」，
      * 而按住不动本身不产生新事件；真要有新事件（手指动了）就会重挂看门狗。
      */
-    private const val RADIAL_REVEALED_TIMEOUT_MS = 6_000L
 
     /**
      * 轮盘开关缓存的有效期。
@@ -121,7 +120,6 @@ object HookSwipeGesture {
      * 不能永久缓存：用户在设置页把开关关掉后，桌面进程（本 Hook 所在进程）
      * 如果不重新读一次，会一直按旧值放行。3 秒足够便宜，也能让开关很快生效。
      */
-    private const val FLAG_CACHE_TTL_MS = 3_000L
 
     @Volatile
     private var inited = false
@@ -1462,9 +1460,6 @@ object HookSwipeGesture {
         override var radialParentRef: java.lang.ref.WeakReference<ViewGroup>?
             get() = this@HookSwipeGesture.radialParentRef
             set(value) { this@HookSwipeGesture.radialParentRef = value }
-
-        override val hintAnimDurationMs: Long
-            get() = HINT_ANIM_DURATION
 
         override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
         override fun miniLog(message: String) = this@HookSwipeGesture.miniLog(message)

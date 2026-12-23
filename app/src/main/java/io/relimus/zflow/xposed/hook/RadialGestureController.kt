@@ -23,6 +23,10 @@ import io.relimus.zflow.xposed.hook.utils.XLog
 import io.relimus.zflow.xposed.ui.radial.RadialItem
 import io.relimus.zflow.xposed.ui.radial.RadialMenuController
 import io.relimus.zflow.xposed.ui.radial.RadialTrace
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.DEBUG_TAG
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.FLAG_CACHE_TTL_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.RADIAL_ARMED_TIMEOUT_MS
+import io.relimus.zflow.xposed.hook.HookSwipeConstants.RADIAL_REVEALED_TIMEOUT_MS
 import java.lang.ref.WeakReference
 
 /**
@@ -35,13 +39,6 @@ import java.lang.ref.WeakReference
 internal class RadialGestureController(
     private val host: Host,
 ) {
-
-    private companion object {
-        const val DEBUG_TAG = "ZFlowSwipe-Diag"
-        const val FLAG_CACHE_TTL_MS = 3_000L
-        const val RADIAL_ARMED_TIMEOUT_MS = 2_000L
-        const val RADIAL_REVEALED_TIMEOUT_MS = 6_000L
-    }
 
     interface Host {
         var radialGate: RadialGestureGate

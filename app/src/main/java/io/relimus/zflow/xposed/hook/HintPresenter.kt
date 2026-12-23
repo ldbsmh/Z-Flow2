@@ -40,7 +40,6 @@ internal class HintPresenter(
         var gestureDisplayMode: GestureDisplayMode
         var hintCommittedThisGesture: Boolean
         var radialParentRef: WeakReference<ViewGroup>?
-        val hintAnimDurationMs: Long
 
         fun debugLog(message: String)
         fun miniLog(message: String)
@@ -283,7 +282,7 @@ internal class HintPresenter(
                 .scaleX(1f)
                 .scaleY(1f)
                 .setDuration(
-                    host.hintAnimDurationMs
+                    HintPresenterConstants.ANIM_MS
                 )
                 .start()
 
@@ -447,7 +446,7 @@ internal class HintPresenter(
             .alpha(0f)
             .scaleX(0.92f)
             .scaleY(0.92f)
-            .setDuration(host.hintAnimDurationMs)
+            .setDuration(HintPresenterConstants.ANIM_MS)
             .withEndAction {
                 detachFromParent(view)
 
@@ -540,4 +539,9 @@ internal class MiniWindowDropTargetView(
             paint
         )
     }
+}
+
+/** 提示框动画时长：单一来源在 HookSwipeConstants，这里只做别名避免长导入。 */
+private object HintPresenterConstants {
+    const val ANIM_MS = HookSwipeConstants.HINT_ANIM_DURATION
 }
