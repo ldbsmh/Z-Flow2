@@ -6,29 +6,21 @@ import android.content.SharedPreferences;
 import io.relimus.zflow.contracts.EngineKeys;
 import org.junit.Test;
 
-import java.util.HashMap;
-import java.util.Map;
-
 import static org.junit.Assert.*;
 
 /** HostSettings 必须与 Config 的 7 个键一一对应（镜像默认值以 Config 为准）。 */
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner.class)
+@org.robolectric.annotation.Config(sdk=35,manifest=org.robolectric.annotation.Config.NONE)
 public class HostSettingsTest {
 
-    private static final class FakePrefs implements SharedPreferences {
-        final Map<String, Boolean> bools = new HashMap<>();
-        final Map<String, Integer> ints = new HashMap<>();
+    private static final class FakeContext extends android.content.ContextWrapper {
+        final SharedPreferences prefs;
 
-        @Override public boolean getBoolean(String key, boolean def) {
-            return bools.getOrDefault(key, def);
+        FakeContext() {
+            super(org.robolectric.RuntimeEnvironment.getApplication());
+            prefs = super.getSharedPreferences("host-settings-test", Context.MODE_PRIVATE);
+            prefs.edit().clear().commit();
         }
-
-        @Override public int getInt(String key, int def) {
-            return ints.getOrDefault(key, def);
-        }
-    }
-
-    private static final class FakeContext extends Context {
-        final FakePrefs prefs = new FakePrefs();
 
         @Override public SharedPreferences getSharedPreferences(String name, int mode) {
             return prefs;
@@ -56,22 +48,19 @@ public class HostSettingsTest {
     @Test
     public void configKeysComeFromEngineKeys() {
         FakeContext context = new FakeContext();
-        context.prefs.bools.put(EngineKeys.AUTO_MINIMIZE_ON_OPEN, false);
+        context.prefs.edit().putBoolean(EngineKeys.AUTO_MINIMIZE_ON_OPEN, false).commit();
         assertFalse(new HostSettings(new Config(context)).autoMinimizeOnOpen());
-        context.prefs.ints.put(EngineKeys.DOCK_STYLE, 64);
+        context.prefs.edit().putInt(EngineKeys.DOCK_STYLE, 64).commit();
         assertEquals(64, new HostSettings(new Config(context)).dockStyle());
     }
 
     @Test
     public void mirroredValuesAreReadBack() {
         FakeContext context = new FakeContext();
-        context.prefs.bools.put("autoMinimizeOnOpen", false);
-        context.prefs.bools.put("endOnClose", true);
-        context.prefs.bools.put("keepEdgeAwake", true);
-        context.prefs.bools.put("doubleClose", true);
-        context.prefs.bools.put("hideRecents", true);
-        context.prefs.bools.put("landscapeShareWindow", false);
-        context.prefs.ints.put("dockStyle", 28);
+        context.prefs.edit().putBoolean("autoMinimizeOnOpen", false)
+            .putBoolean("endOnClose", true).putBoolean("keepEdgeAwake", true)
+            .putBoolean("doubleClose", true).putBoolean("hideRecents", true)
+            .putBoolean("landscapeShareWindow", false).putInt("dockStyle", 28).commit();
 
         HostSettings settings = new HostSettings(new Config(context));
         assertFalse(settings.autoMinimizeOnOpen());
@@ -86,9 +75,9 @@ public class HostSettingsTest {
     @Test
     public void dockStyleIsClamped() {
         FakeContext context = new FakeContext();
-        context.prefs.ints.put("dockStyle", 999);
+        context.prefs.edit().putInt("dockStyle", 999).commit();
         assertEquals("超过上限钳制到 100", 100, new HostSettings(new Config(context)).dockStyle());
-        context.prefs.ints.put("dockStyle", 1);
+        context.prefs.edit().putInt("dockStyle", 1).commit();
         assertEquals("低于下限钳制到 28", 28, new HostSettings(new Config(context)).dockStyle());
     }
 }

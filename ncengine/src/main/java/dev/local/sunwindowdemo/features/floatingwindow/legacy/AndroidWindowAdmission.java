@@ -64,7 +64,11 @@ final class AndroidWindowAdmission {
         Object requested=a.windowConfig(task,true);s.originalConfig=new Configuration(a.config(task,true));
         s.mode=a.integer(requested,"getWindowingMode");s.topState=(Integer)a.field(requested,"mAlwaysOnTop");
         s.bounds=new Rect((Rect)a.call(requested,"getBounds"));
+        Rect lastNonFullscreenBounds=(Rect)a.field(task,"mLastNonFullscreenBounds");
+        s.lastNonFullscreenBounds=lastNonFullscreenBounds==null?null:new Rect(lastNonFullscreenBounds);s.restoreNonFullscreenBounds=true;
         if(inherited){
+            // The pre-inheritance cache is unknown: clear it at this local fullscreen endpoint, not an original-state restore.
+            s.lastNonFullscreenBounds=null;
             // Save a local fullscreen endpoint for a direct launch that inherited its source's mode.
             s.originalConfig=new Configuration();Object original=a.field(s.originalConfig,"windowConfiguration");
             a.call(original,"setWindowingMode",new Class<?>[]{int.class},1);a.call(original,"setAlwaysOnTop",new Class<?>[]{int.class},2);

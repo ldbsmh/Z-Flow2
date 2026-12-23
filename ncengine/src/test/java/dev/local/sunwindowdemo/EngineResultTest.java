@@ -13,9 +13,12 @@ import static org.junit.Assert.*;
  * Engine 的结果语义：只验证「不抛异常、不猜证据」这几条契约，
  * Wire 的广播构造在真机/真构建环境里验证。
  */
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner.class)
+@org.robolectric.annotation.Config(sdk=35,manifest=org.robolectric.annotation.Config.NONE)
 public class EngineResultTest {
 
-    private static final class FakeContext extends Context {
+    private static final class FakeContext extends android.content.ContextWrapper {
+        FakeContext() { super(org.robolectric.RuntimeEnvironment.getApplication()); }
         int broadcasts;
 
         @Override

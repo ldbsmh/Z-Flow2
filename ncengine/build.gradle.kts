@@ -28,6 +28,12 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.all {
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        }
+    }
+
     compileOptions {
         // 真机构建用 Java 21（AGP 9 要求）；只有 JDK 17 的沙盒可传 -Pzflow.jdk17=true 降级验证。
         val jdk17 = providers.gradleProperty("zflow.jdk17").orNull == "true"
@@ -51,4 +57,7 @@ dependencies {
     implementation(project(":audio-core"))
     // 诊断会话的边界与白名单（diagnostics-core，可 JVM 测试）
     implementation(project(":diagnostics-core"))
+    testImplementation(libs.junit)
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation(files("libs/libxposed-api-101.0.1.jar"))
 }

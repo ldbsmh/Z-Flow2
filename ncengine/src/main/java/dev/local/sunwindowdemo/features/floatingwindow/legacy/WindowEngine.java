@@ -266,12 +266,12 @@ final class WindowEngine {
         TaskDecoration decoration; volatile boolean presented;
         Point crop; boolean closing; int animationRev; float defaultScale;
         long nextStatus;
-        Rect bounds;
+        Rect bounds,lastNonFullscreenBounds;
+        boolean restoreNonFullscreenBounds;
         boolean alwaysOnTop, landscape, forceTranslucent, restoreTranslucent;
         Object orientationActivity;int orientationRequest;
         boolean orientationBaseline;
         boolean backRequested,backComplete,returning;
-        boolean restorePrepared;int restoreWaitTicks;
         boolean entering,entryStarted,entryFade,coverFollowing;
         Intent entryControl;
         Configuration originalConfig;
@@ -2615,13 +2615,28 @@ final class WindowEngine {
                 }
             }
             java.util.ArrayList<Object> steadyMiniChanges=new java.util.ArrayList<>();
+            java.util.ArrayList<Object> closedChanges=new java.util.ArrayList<>();
             for(Session s:sessions){
                 if(!suppressTransition(s))continue;
                 TaskVisibilityGuard mask=presentationMask(s);
+                boolean retainClose=s.restoring&&!s.restoreForeground&&s.backRequested&&mask!=null&&mask.holding()
+                    &&!s.prioritySuspended&&!s.screenSuspended&&!s.rotation.active();
+                for(int i=0;retainClose&&i<targets.size();i++){
+                    Object container=a.field(targets.get(i),"mContainer");
+                    if(!belongsTo(container,s.task))continue;
+                    if(!retainClosingTarget(s,container,changes.get(i))){retainClose=false;break;}
+                    Object token=a.call(changes.get(i),"getContainer");
+                    for(int j=0;token!=null&&retainClose&&j<targets.size();j++){
+                        if(belongsTo(a.field(targets.get(j),"mContainer"),s.task))continue;
+                        Object other=changes.get(j);
+                        if(token.equals(a.call(other,"getParent"))||token.equals(a.call(other,"getLastParent")))retainClose=false;
+                    }
+                }
                 boolean touched=false;
                 for(int i=0;i<targets.size();i++){
                     Object container=a.field(targets.get(i),"mContainer"),change=changes.get(i);
                     if(!belongsTo(container,s.task))continue;
+                    if(retainClose)closedChanges.add(change);
                     if(container==s.task&&steadyMiniChange(s,transition,change,targets))steadyMiniChanges.add(change);
                     a.call(change,"setFlags",new Class<?>[]{int.class},a.integer(change,"getFlags")|a.noAnimationFlag);
                     android.view.SurfaceControl leash=(android.view.SurfaceControl)a.call(change,"getLeash");
@@ -2676,7 +2691,25 @@ final class WindowEngine {
                 changes.removeAll(steadyMiniChanges);
                 log.accept("MINI_STEADY_TRANSITION_RETAINED count="+steadyMiniChanges.size());
             }
+            // Shell/Launcher can animate its own icon overlay despite FLAG_NO_ANIMATION and alpha=0.
+            // Withhold only this masked closing family; native mTargets and finish cleanup stay intact.
+            if(!closedChanges.isEmpty()){
+                changes.removeAll(closedChanges);
+                log.accept("CLOSE_TRANSITION_RETAINED count="+closedChanges.size());
+            }
         }}catch(Throwable e){log.accept("LINKED_TX_FAILED "+FrameworkAccess.reason(e));}
+    }
+    private boolean retainClosingTarget(Session s,Object container,Object change){
+        try{
+            int mode=a.integer(change,"getMode");
+            return (mode==2||mode==4||mode==6)
+                &&a.integer(change,"getStartRotation")==a.integer(change,"getEndRotation")
+                &&a.call(change,"getSnapshot")==null
+                &&a.call(change,"getLeash")==a.field(container,"mSurfaceControl")
+                &&a.integer(container,"getRelativeDisplayRotation")==0
+                &&!a.bool(a.field(s.task,"mSurfaceAnimator"),"hasLeash")
+                &&!a.bool(a.field(container,"mSurfaceAnimator"),"hasLeash");
+        }catch(Exception|LinkageError unavailable){return false;}
     }
     private boolean steadyMiniChange(Session s,Object transition,Object change,java.util.List<?> targets){
         try{
@@ -2997,6 +3030,8 @@ final class WindowEngine {
             .put("baseId",s.baseId==null?JSONObject.NULL:s.baseId).put("cropX",s.crop.x).put("cropY",s.crop.y)
             .put("mode",s.mode).put("bounds",s.bounds.flattenToString()).put("alwaysOnTop",s.alwaysOnTop)
             .put("topState",s.topState).put("forceTranslucent",s.forceTranslucent);
+        if(s.restoreNonFullscreenBounds)o.put("lastNonFullscreenBounds",s.lastNonFullscreenBounds==null
+            ?JSONObject.NULL:s.lastNonFullscreenBounds.flattenToString());
         if(s.originalConfig!=null){Parcel parcel=Parcel.obtain();try{
             s.originalConfig.writeToParcel(parcel,0);
             o.put("originalConfig",android.util.Base64.encodeToString(parcel.marshall(),android.util.Base64.NO_WRAP));
@@ -3029,6 +3064,11 @@ final class WindowEngine {
             Parcel parcel=Parcel.obtain();try{parcel.unmarshall(data,0,data.length);parcel.setDataPosition(0);
                 s.originalConfig=Configuration.CREATOR.createFromParcel(parcel);
             }finally{parcel.recycle();}
+        }
+        s.restoreNonFullscreenBounds=o.has("lastNonFullscreenBounds");
+        if(s.restoreNonFullscreenBounds&&!o.isNull("lastNonFullscreenBounds")){
+            s.lastNonFullscreenBounds=Rect.unflattenFromString(o.getString("lastNonFullscreenBounds"));
+            if(s.lastNonFullscreenBounds==null)throw new IOException("恢复边界缓存不匹配");
         }
         s.mode=o.getInt("mode");s.bounds=Rect.unflattenFromString(o.getString("bounds"));
         s.topState=o.getInt("topState");s.alwaysOnTop=o.getBoolean("alwaysOnTop");
@@ -3119,21 +3159,7 @@ final class WindowEngine {
         history.removed(s.taskId);history.clearFullscreen(s.taskId);saveHistory();notifyRecents();
         log.accept("RECOVERY_STALE_RELEASED task="+s.taskId+" reason="+reason);return true;
     }
-    /** 退后台之前只恢复任务层：窗口模式、边界、置顶、半透明（不下发应用配置，避免可见期重建 Activity 弹出启动画面）。 */
-    private void applyRestoredTaskBounds(Session s,Object task,boolean surfaceAttached)throws Exception{
-        if(s.restoreTranslucent)a.call(task,"setForceTranslucent",new Class<?>[]{boolean.class},s.forceTranslucent);
-        if(surfaceAttached){
-            a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},s.alwaysOnTop);
-            a.call(task,"setWindowingMode",new Class<?>[]{int.class},s.mode);
-            a.call(task,"setBounds",new Class<?>[]{Rect.class},new Rect(s.bounds));
-        }
-    }
-    /** 任务边界是否已经是恢复后的全屏设置（应用层配置可以稍后再同步）。 */
-    private boolean taskBoundsRestored(Session s,Object task)throws Exception{
-        Object requested=a.windowConfig(task,true);
-        return a.integer(requested,"getWindowingMode")==s.mode&&s.bounds.equals(a.call(requested,"getBounds"));
-    }
-    /** 把任务恢复成小窗之前的窗口模式 / 边界 / 请求配置（幂等；恢复流程在退后台前后各调一次）。 */
+    /** Restore configuration only after a background close is no longer visible. */
     private void applyRestoredConfig(Session s,Object task,boolean surfaceAttached)throws Exception{
         if(s.restoreTranslucent)a.call(task,"setForceTranslucent",new Class<?>[]{boolean.class},s.forceTranslucent);
         if(surfaceAttached)a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},s.alwaysOnTop);
@@ -3175,35 +3201,6 @@ final class WindowEngine {
                 a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},false);
                 a.call(task,"setFocusable",new Class<?>[]{boolean.class},true);
                 a.call(a.field(task,"mTransitionController"),"setNoAnimation",new Class<?>[]{a.wc},task);
-                /*
-                 * 先把任务恢复成原本的全屏配置，再让它退到后台。
-                 *
-                 * 顺序很重要：任务退到后台的那一刻系统会拍最近任务快照。如果此时它还是
-                 * freeform 的逻辑画布（例如 1440x2560），快照就是小窗比例；之后任务虽被
-                 * 恢复成全屏，但它已在后台、应用不会重绘，那张错比例的快照就一直留着
-                 * （最近任务卡片里应用画面只占上半截，下面一片空白）。
-                 */
-                if(!s.restorePrepared){
-                    /*
-                     * 这里只改任务层的窗口模式与边界（setWindowingMode / setBounds / setAlwaysOnTop），
-                     * 不调用 onRequestedOverrideConfigurationChanged：任务此刻仍然可见（关闭动画期间
-                     * 只是被 alpha 0 遮住），把全屏配置一并下发会让应用收到配置变更并重建 Activity，
-                     * 系统随之弹出启动画面（应用图标 + 主题色 splash），再收缩成图标——用户看到的就是
-                     * 一次「应用遮罩闪现」。应用层的配置恢复推迟到 moveTaskToBack 之后（后台不可见）再做。
-                     *
-                     * 任务边界已是全屏，系统在退后台那一刻拍的最近任务快照就是全屏比例，
-                     * 之前修好的「卡片里应用画面只占一半」不会回归。
-                     */
-                    applyRestoredTaskBounds(s,task,surfaceAttached);
-                    s.restorePrepared=true;
-                    s.restoreWaitTicks=0;
-                    return false;
-                }
-                // 等任务边界生效（全屏）再退后台；快照拍的是边界，不必等应用重排。
-                if(!taskBoundsRestored(s,task)&&s.restoreWaitTicks<8){
-                    s.restoreWaitTicks++;
-                    return false;
-                }
                 // moveTaskToBack may invoke its inner callback synchronously or queue it.
                 // Register the request before either path can enter the transition hooks.
                 s.backRequested=true;s.backComplete=false;
@@ -3252,6 +3249,13 @@ final class WindowEngine {
                 surfaceVisible(s,true);a.opacity(task,1f);
             }
             a.call(root,"ensureActivitiesVisible");a.call(root,"resumeFocusedTasksTopActivities");a.call(wms,"requestTraversal");
+            // Native layout can overwrite this cache after restoring the requested configuration.
+            if(s.restoreNonFullscreenBounds){
+                a.field(task.getClass(),"mLastNonFullscreenBounds").set(task,
+                    s.lastNonFullscreenBounds==null?null:new Rect(s.lastNonFullscreenBounds));
+                if(!java.util.Objects.equals(s.lastNonFullscreenBounds,a.field(task,"mLastNonFullscreenBounds")))
+                    throw new IllegalStateException("原非全屏边界缓存尚未恢复");
+            }
             return true;
         }finally{a.call(atm,"continueWindowLayout");}
     }
