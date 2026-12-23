@@ -3119,6 +3119,20 @@ final class WindowEngine {
         history.removed(s.taskId);history.clearFullscreen(s.taskId);saveHistory();notifyRecents();
         log.accept("RECOVERY_STALE_RELEASED task="+s.taskId+" reason="+reason);return true;
     }
+    /** 退后台之前只恢复任务层：窗口模式、边界、置顶、半透明（不下发应用配置，避免可见期重建 Activity 弹出启动画面）。 */
+    private void applyRestoredTaskBounds(Session s,Object task,boolean surfaceAttached)throws Exception{
+        if(s.restoreTranslucent)a.call(task,"setForceTranslucent",new Class<?>[]{boolean.class},s.forceTranslucent);
+        if(surfaceAttached){
+            a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},s.alwaysOnTop);
+            a.call(task,"setWindowingMode",new Class<?>[]{int.class},s.mode);
+            a.call(task,"setBounds",new Class<?>[]{Rect.class},new Rect(s.bounds));
+        }
+    }
+    /** 任务边界是否已经是恢复后的全屏设置（应用层配置可以稍后再同步）。 */
+    private boolean taskBoundsRestored(Session s,Object task)throws Exception{
+        Object requested=a.windowConfig(task,true);
+        return a.integer(requested,"getWindowingMode")==s.mode&&s.bounds.equals(a.call(requested,"getBounds"));
+    }
     /** 把任务恢复成小窗之前的窗口模式 / 边界 / 请求配置（幂等；恢复流程在退后台前后各调一次）。 */
     private void applyRestoredConfig(Session s,Object task,boolean surfaceAttached)throws Exception{
         if(s.restoreTranslucent)a.call(task,"setForceTranslucent",new Class<?>[]{boolean.class},s.forceTranslucent);
@@ -3131,17 +3145,6 @@ final class WindowEngine {
         a.call(a.field(restored,"windowConfiguration"),"setAlwaysOnTop",new Class<?>[]{int.class},s.topState);
         a.call(task,"onRequestedOverrideConfigurationChanged",new Class<?>[]{Configuration.class},restored);
         restoreFloatingCompat(task);
-    }
-    /** 应用是否已经按全屏配置重排并上报（判定条件与 historyTick 的快照就绪检查一致）。 */
-    private boolean reportedFullscreen(Object task)throws Exception{
-        Object win=a.call(task,"getTopVisibleAppMainWindow");
-        if(win==null)return false;
-        Configuration reported=(Configuration)a.call(a.field(win,"mLastReportedConfiguration"),"getMergedConfiguration");
-        Object wc=a.field(reported,"windowConfiguration");
-        Rect expected=(Rect)a.call(task,"getBounds"),frame=(Rect)a.call(win,"getFrame");
-        if(a.integer(wc,"getWindowingMode")!=1||frame.isEmpty()||!expected.contains(frame))return false;
-        Rect actual=(Rect)a.call(wc,"getBounds");
-        return !actual.isEmpty();
     }
     private boolean restoreTask(Session s,boolean foreground)throws Exception{
         boolean stateReady=recoveryStateReady(s);
@@ -3181,13 +3184,23 @@ final class WindowEngine {
                  * （最近任务卡片里应用画面只占上半截，下面一片空白）。
                  */
                 if(!s.restorePrepared){
-                    applyRestoredConfig(s,task,surfaceAttached);
+                    /*
+                     * 这里只改任务层的窗口模式与边界（setWindowingMode / setBounds / setAlwaysOnTop），
+                     * 不调用 onRequestedOverrideConfigurationChanged：任务此刻仍然可见（关闭动画期间
+                     * 只是被 alpha 0 遮住），把全屏配置一并下发会让应用收到配置变更并重建 Activity，
+                     * 系统随之弹出启动画面（应用图标 + 主题色 splash），再收缩成图标——用户看到的就是
+                     * 一次「应用遮罩闪现」。应用层的配置恢复推迟到 moveTaskToBack 之后（后台不可见）再做。
+                     *
+                     * 任务边界已是全屏，系统在退后台那一刻拍的最近任务快照就是全屏比例，
+                     * 之前修好的「卡片里应用画面只占一半」不会回归。
+                     */
+                    applyRestoredTaskBounds(s,task,surfaceAttached);
                     s.restorePrepared=true;
                     s.restoreWaitTicks=0;
                     return false;
                 }
-                // 等应用按全屏配置重排并上报；最多等 800ms，超时按原流程继续。
-                if(!reportedFullscreen(task)&&s.restoreWaitTicks<8){
+                // 等任务边界生效（全屏）再退后台；快照拍的是边界，不必等应用重排。
+                if(!taskBoundsRestored(s,task)&&s.restoreWaitTicks<8){
                     s.restoreWaitTicks++;
                     return false;
                 }
