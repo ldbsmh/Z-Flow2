@@ -340,6 +340,30 @@ NC 引擎自己有一套 `corner` 偏好（`Config.java`），SystemUI 宿主启
 ./gradlew :app:assembleRelease    # R8 + 未签名（无 keystore.properties 时）
 ```
 
+### 模块（重构后）
+
+| 模块 | 内容 |
+|---|---|
+| `app` | 组合根、UI、Hook、Provider、Receiver |
+| `ncengine` | 小窗引擎（Android library）：`WindowEngine`、`SystemUiHost`、`WindowAudio` 等 |
+| `window-core` | 小窗规则值类（16 个 + `StateTransition`），纯 JVM |
+| `gesture-core` | 轮盘几何/布局/动画/手势门控、`RadialTriggerArea`、`SwipeLaunchGate`、`SwipeProgressGate`，纯 Kotlin/JVM |
+| `contracts` | `LaunchRequest` / `OpenResult` / `WindowBackend` / `BackendSettings` / `EngineKeys` |
+| `foundation` | `Operation` / `LatestOperation` / `CoalescedRead` / `Generation` |
+| `zflow-core` | `UidPolicy` / `CapabilityToken` / `RequestAdmission` / `HintState` |
+| `audio-core` | `MuteState`（按 UID 的小窗静音需求与状态） |
+| `diagnostics-core` | `DiagnosticsPolicy`（诊断会话边界与白名单） |
+
+所有 `*-core` / `foundation` 都是纯 JVM 库，可单独跑 `:模块:test`。
+
+### 沙盒/CI 构建注意
+
+- **JDK 21 在 PRoot 沙盒无法启动**（`Failed to mark memory page as executable`），用 JDK 17；
+- 跑 Gradle 前 `unset` 所有 `*PROXY` 环境变量；
+- aarch64 需要静态 aapt2：命令行传 `-Pandroid.aapt2FromMavenOverride=/opt/aapt2/build-tools/aapt2`（写进 gradle.properties 不生效）；
+- 只有 JDK 17 的环境加 `-Pzflow.jdk17=true`（把 `app`/`ncengine` 的 compileOptions 降到 17，默认仍是 21）；
+- **不要用嵌套 typealias**（`object X { typealias Y = Z }`）：KSP2 会抛 `IllegalStateException` 且无栈信息，Room 代码生成会失败。
+
 构建期已验证：`java_init.list` / `module.prop` / `scope.list` 进入 APK，
 `dev.local.sunwindowdemo.WindowEngine` 在 dex 中，合并清单里包含
 `io.relimus.zflow.CONTROL`、`io.relimus.zflow.settings`。
