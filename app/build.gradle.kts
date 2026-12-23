@@ -136,4 +136,7 @@ dependencies {
 
     // 纯 JVM 规则库：轮盘几何/布局/动画/手势门控（无 Android 依赖，可独立单测）
     implementation(project(":gesture-core"))
+
+    // 跨功能契约：LaunchRequest / OpenResult / WindowBackend / BackendSettings
+    implementation(project(":contracts"))
 }

@@ -43,4 +43,6 @@ dependencies {
     compileOnly(files("libs/hidden-stubs.jar"))
     // 小窗规则的值部分：几何、准入、呈现、生命周期、恢复判定（纯 JVM，无 Android 依赖）
     implementation(project(":window-core"))
+    // 开窗请求/结果的契约类型（OpenResult / LaunchRequest / WindowBackend）
+    implementation(project(":contracts"))
 }

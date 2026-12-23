@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import io.relimus.zflow.contracts.LaunchRequest
+import io.relimus.zflow.contracts.OpenResult
 import io.relimus.zflow.room.DatabaseRepository
 import io.relimus.zflow.xposed.hook.utils.XLog
 import java.util.concurrent.LinkedBlockingQueue
@@ -33,6 +35,9 @@ object FreeformRequestHandler {
 
     /** 队列上限：正常用户操作远达不到，只有异常连发才会触发丢弃。 */
     private const val MAX_PENDING = 16
+
+    /** 侧边栏 / 应用选择器来源标记（与 StartFreeformReceiver 的 SOURCE_* 同一套字面值）。 */
+    private const val SOURCE_SIDEBAR = "sidebar"
 
     private val requestGate = RequestGate()
 
@@ -101,16 +106,17 @@ object FreeformRequestHandler {
         return try {
             executor.execute {
                 try {
-                    val ok = create(
-                        context = context,
+                    val request = prepare(
                         componentName = resolvedComponent,
                         pendingIntent = pendingIntent,
                         userId = userId,
                         taskId = taskId,
-                        miniMode = miniMode
+                        miniMode = miniMode,
+                        source = source,
                     )
-                    if (!ok) {
-                        XLog.w("$TAG [source=$source] create rejected for $resolvedComponent user=$userId")
+                    val result = if (request == null) OpenResult.REJECTED else dispatch(context, request)
+                    if (!accepted(result)) {
+                        XLog.w("$TAG [source=$source] $result for $resolvedComponent user=$userId")
                     }
                 } catch (t: Throwable) {
                     XLog.e("$TAG [source=$source] worker failed", t)
@@ -170,14 +176,15 @@ object FreeformRequestHandler {
         try {
             executor.execute {
                 val ok = try {
-                    create(
-                        context = appContext,
+                    val request = prepare(
                         componentName = component,
                         pendingIntent = null,
                         userId = userId,
                         taskId = -1,
-                        miniMode = false
+                        miniMode = false,
+                        source = SOURCE_SIDEBAR,
                     )
+                    request != null && accepted(dispatch(appContext, request))
                 } catch (t: Throwable) {
                     XLog.e("$TAG launchAsync: create failed for $component", t)
                     false
@@ -197,39 +204,82 @@ object FreeformRequestHandler {
         android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(value) }
     }
 
-    // ========== 核心 ==========
+    // ========== 核心：prepare → dispatch → await ==========
 
+    /**
+     * 把请求规范化成契约值，并把 Android 对象（PendingIntent）留在适配层。
+     *
+     * 纯值转换，不碰数据库、不发广播；失败返回 null 由调用方记日志。
+     */
+    fun prepare(
+        componentName: ComponentName?,
+        pendingIntent: PendingIntent?,
+        userId: Int,
+        taskId: Int,
+        miniMode: Boolean,
+        source: String,
+    ): LaunchRequest? {
+        val packageName = componentName?.packageName
+        if (packageName.isNullOrBlank()) {
+            XLog.w("$TAG prepare: missing component")
+            return null
+        }
+        val request = if (pendingIntent != null) {
+            LaunchRequest.notification(packageName, userId, LaunchRequest.Source.of(source))
+        } else {
+            LaunchRequest.app(packageName, userId, taskId, miniMode, LaunchRequest.Source.of(source))
+        }
+        if (!request.isValid()) {
+            XLog.w("$TAG prepare: invalid request $request")
+            return null
+        }
+        // 通知的启动凭据在派发前准备；Engine.submit 消费后即清空。
+        if (pendingIntent != null) NcWindowBackend.prepareNotification(pendingIntent, null)
+        return request
+    }
+
+    /**
+     * 提交准备好的请求，返回后端结果。
+     *
+     * fail-closed：黑名单查询失败或命中都直接 [OpenResult.REJECTED]，不退回原生；
+     * 不抛异常，异常一律翻译成结果枚举。
+     */
+    fun dispatch(context: Context, request: LaunchRequest): OpenResult {
+        val packageName = request.packageName
+        val blacklisted = try {
+            DatabaseRepository(context).isBlacklistedOrBlock(packageName, request.userId)
+        } catch (t: Throwable) {
+            XLog.e("$TAG dispatch: blacklist check failed for $packageName", t)
+            true
+        }
+        if (blacklisted) {
+            XLog.w("$TAG dispatch: $packageName user=${request.userId} blacklisted or db unavailable")
+            NcWindowBackend.prepareNotification(null, null)
+            return OpenResult.REJECTED
+        }
+        return NcWindowBackend.submit(context, request)
+    }
+
+    /**
+     * 兼容入口：prepare + dispatch 一步完成。
+     *
+     * 返回 true 表示后端已接受（[OpenResult.SUBMITTED] 或 [OpenResult.HANDLED]）；
+     * false 表示被拒绝、已派发后失败、超时或未知——是否允许退回原生由调用方看
+     * [OpenResult] 判断，不再用布尔压缩语义。
+     */
     fun create(
         context: Context,
         componentName: ComponentName?,
         pendingIntent: PendingIntent?,
         userId: Int,
         taskId: Int,
-        miniMode: Boolean
+        miniMode: Boolean,
     ): Boolean {
-        val packageName = componentName?.packageName
-        if (packageName.isNullOrBlank()) {
-            XLog.w("$TAG create: missing component")
-            return false
-        }
-
-        // 说明：hook 侧只做“尽量过滤”，最终裁决在这里。
-        // 这里必须真的 fail-closed，同时把原因写进 LSPosed 日志，
-        // 否则数据库异常时会表现为“点了没反应且查不到原因”。
-        if (DatabaseRepository(context).isBlacklistedOrBlock(packageName, userId)) {
-            XLog.w("$TAG create: $packageName user=$userId blacklisted or db unavailable")
-            return false
-        }
-
-        val routed = if (pendingIntent != null) {
-            NcWindowBackend.openNotification(context, packageName, pendingIntent, null)
-        } else {
-            NcWindowBackend.openApp(context, packageName, miniMode, taskId)
-        }
-        if (!routed) {
-            XLog.w("$TAG create: engine rejected $packageName task=$taskId mini=$miniMode")
-            return false
-        }
-        return true
+        val request = prepare(componentName, pendingIntent, userId, taskId, miniMode, source = "") ?: return false
+        return accepted(dispatch(context, request))
     }
+
+    /** 后端「已接受」的结果集合；其余（拒绝/未就绪/已派发后失败/超时/未知）都不算成功。 */
+    private fun accepted(result: OpenResult): Boolean =
+        result == OpenResult.SUBMITTED || result == OpenResult.HANDLED
 }
