@@ -724,7 +724,7 @@ object HookSwipeGesture {
 
                         try {
                             val progress =
-                                readProgress(handler)
+                                SwipeHandleQueries.readProgress(handler)
 
                             if (
                                 !shouldProcessUpdate(
@@ -1046,7 +1046,7 @@ object HookSwipeGesture {
         override fun recoverFromGestureFailure() = this@HookSwipeGesture.recoverFromGestureFailure()
         override fun identity(value: Any?): String = this@HookSwipeGesture.identity(value)
         override fun dp(context: Context, value: Float): Int = io.relimus.zflow.xposed.hook.dp(context, value)
-        override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
+        override fun getRunningTask(handler: Any): Any? = SwipeHandleQueries.getRunningTask(handler)
         override fun isInLandscapeAppList(context: Context, packageName: String): Boolean =
             SwipeListCache.isInLandscapeAppList(context, packageName)
     }
@@ -1086,8 +1086,8 @@ object HookSwipeGesture {
 
         override fun resolveLauncherContext(handler: Any?): Context? =
             this@HookSwipeGesture.resolveLauncherContext(handler)
-        override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
-        override fun resolveTaskId(task: Any, key: Any): Int = this@HookSwipeGesture.resolveTaskId(task, key)
+        override fun getRunningTask(handler: Any): Any? = SwipeHandleQueries.getRunningTask(handler)
+        override fun resolveTaskId(task: Any, key: Any): Int = SwipeHandleQueries.resolveTaskId(task, key)
         override fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean =
             SwipeListCache.isBlacklisted(context, componentName, userId)
         override fun miniLog(message: String) = this@HookSwipeGesture.miniLog(message)
@@ -1144,7 +1144,7 @@ object HookSwipeGesture {
         override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
         override fun identity(value: Any?): String = this@HookSwipeGesture.identity(value)
         override fun stateSnapshot(): String = this@HookSwipeGesture.stateSnapshot()
-        override fun getRunningTask(handler: Any): Any? = this@HookSwipeGesture.getRunningTask(handler)
+        override fun getRunningTask(handler: Any): Any? = SwipeHandleQueries.getRunningTask(handler)
         override fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean =
             SwipeListCache.isBlacklisted(context, componentName, userId)
     }
@@ -1661,106 +1661,11 @@ object HookSwipeGesture {
         )
     }
 
-    private fun readProgress(
-        handler: Any
-    ): Float {
-        val currentShift =
-            ObjectUtil.getObjectUntilSuperclass(
-                handler,
-                "mCurrentShift"
-            ) ?: return 0f
 
-        return ObjectUtil.getObject(
-            currentShift,
-            "value"
-        ).cast()
-    }
 
-    private fun getRunningTask(
-        handler: Any
-    ): Any? {
-        val recentsView =
-            ObjectUtil.getObjectUntilSuperclass(
-                handler,
-                "mRecentsView"
-            ) ?: return null
 
-        val taskView =
-            XposedHelpers.callMethod(
-                recentsView,
-                "getRunningTaskView"
-            ) ?: return null
 
-        return if (
-            Build.VERSION.SDK_INT >
-            Build.VERSION_CODES.TIRAMISU
-        ) {
-            val containers =
-                XposedHelpers.callMethod(
-                    taskView,
-                    "getTaskContainers"
-                ) ?: return null
 
-            val container =
-                XposedHelpers.callMethod(
-                    containers,
-                    "get",
-                    0
-                ) ?: return null
-
-            XposedHelpers.callMethod(
-                container,
-                "getTask"
-            )
-        } else {
-            XposedHelpers.callMethod(
-                taskView,
-                "getTask"
-            )
-        }
-    }
-
-    private fun resolveTaskId(
-        task: Any,
-        key: Any
-    ): Int {
-        val fromTask =
-            try {
-                XposedHelpers.getIntField(
-                    task,
-                    "taskId"
-                )
-            } catch (_: Throwable) {
-                -1
-            }
-
-        if (fromTask > 0) {
-            return fromTask
-        }
-
-        val fromKeyId =
-            try {
-                XposedHelpers.getIntField(
-                    key,
-                    "id"
-                )
-            } catch (_: Throwable) {
-                -1
-            }
-
-        if (fromKeyId > 0) {
-            return fromKeyId
-        }
-
-        return try {
-            XposedHelpers.getIntField(
-                key,
-                "taskId"
-            )
-        } catch (_: Throwable) {
-            -1
-        }
-    }
 
 
 
