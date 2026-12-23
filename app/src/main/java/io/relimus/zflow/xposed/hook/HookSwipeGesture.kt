@@ -1789,9 +1789,7 @@ object HookSwipeGesture {
             if (immediate) {
                 dismissingHintView?.let {
                     it.animate().cancel()
-
-                    (it.parent as? ViewGroup)
-                        ?.removeView(it)
+                    detachFromParent(it)
                 }
 
                 dismissingHintView = null
@@ -1807,8 +1805,7 @@ object HookSwipeGesture {
             immediate ||
             !view.isAttachedToWindow
         ) {
-            (view.parent as? ViewGroup)
-                ?.removeView(view)
+            detachFromParent(view)
 
             if (
                 dismissingHintView === view
@@ -1841,8 +1838,7 @@ object HookSwipeGesture {
             .scaleY(0.92f)
             .setDuration(HINT_ANIM_DURATION)
             .withEndAction {
-                (view.parent as? ViewGroup)
-                    ?.removeView(view)
+                detachFromParent(view)
 
                 if (
                     dismissingHintView === view
@@ -3323,18 +3319,6 @@ object HookSwipeGesture {
             }
     }
 
-    private fun dp(
-        context: Context,
-        value: Float
-    ): Int {
-        return (
-            value *
-                context.resources
-                    .displayMetrics
-                    .density +
-                0.5f
-            ).toInt()
-    }
 
     private class MiniWindowDropTargetView(
         context: Context
