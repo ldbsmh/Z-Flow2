@@ -10,6 +10,7 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.view.View
 import io.relimus.zflow.foundation.Generation
+import io.relimus.zflow.foundation.StaleCache
 import io.relimus.zflow.providers.FreeformAppsProvider
 import io.relimus.zflow.providers.ProviderAccess
 import java.lang.ref.WeakReference
@@ -450,14 +451,14 @@ internal object RadialMenuController {
      * 正好卡在输入回调里。空名单 2 秒、失败 1 秒退避，既挡住热路径重复查询，
      * 用户刚配好名单 / Provider 刚恢复时也不会等太久。
      */
-    private var cachedFavorites: List<Favorite> = emptyList()
-    private var cachedFavoritesAt = 0L
-    private var cachedFavoritesTtlMs = 0L
-    private var cachedFailureReason: String? = null
-    private var hasCachedFavorites = false
+    // stale-while-revalidate：reveal 在输入回调里，只读内存；过期/冷启动后台刷新。
+    // 冷启动第一次展开可能因名单未预热而失败（lastFailureReason=warming_up），
+    // 手势按下时 RadialGestureController 会 prewarm，通常赶在展开前完成。
+    private val favoritesCache = StaleCache<FavoritesResult>(
+        ttlMillis = FAVORITES_TTL_MS,
+        clock = { android.os.SystemClock.uptimeMillis() },
+    )
     private const val FAVORITES_TTL_MS = 3_000L
-    private const val EMPTY_FAVORITES_TTL_MS = 2_000L
-    private const val FAILED_FAVORITES_TTL_MS = 1_000L
 
     /** 一次名单查询的结果：条目 + 失败原因（null 表示成功，含「确实没配」）。 */
     private data class FavoritesResult(
@@ -478,21 +479,22 @@ internal object RadialMenuController {
      * 误启动代价远大于「这次轮盘不展开 + 提示一声」。只有两份名单都确认
      * 为空时才退到最近任务。
      */
-    private fun loadFavorites(context: Context): List<Favorite> {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (hasCachedFavorites && now - cachedFavoritesAt < cachedFavoritesTtlMs) {
-            lastFailureReason = cachedFailureReason
-            return cachedFavorites
+    /** 手势按下/进入触发区时调用：后台预热名单，展开时直接命中。 */
+    fun prewarm(context: Context) {
+        val app = context.applicationContext ?: context
+        favoritesCache.refresh("favorites", android.os.SystemClock.uptimeMillis()) {
+            queryFavorites(app)
         }
-        val result = queryFavorites(context)
-        cachedFavorites = result.items
-        cachedFavoritesAt = now
-        cachedFailureReason = result.failureReason
-        hasCachedFavorites = true
-        cachedFavoritesTtlMs = when {
-            result.items.isNotEmpty() -> FAVORITES_TTL_MS
-            result.failureReason?.startsWith("provider_") == true -> FAILED_FAVORITES_TTL_MS
-            else -> EMPTY_FAVORITES_TTL_MS
+    }
+
+    private fun loadFavorites(context: Context): List<Favorite> {
+        val app = context.applicationContext ?: context
+        val result = favoritesCache.get(
+            "favorites", android.os.SystemClock.uptimeMillis()
+        ) { queryFavorites(app) }
+        if (result == null) {
+            lastFailureReason = "warming_up"
+            return emptyList()
         }
         lastFailureReason = result.failureReason
         return result.items

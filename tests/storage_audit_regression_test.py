@@ -140,7 +140,8 @@ class StorageAuditRegressionTest(unittest.TestCase):
         remote = (BASE / 'providers/RemoteSettings.kt').read_text()
         registration = remote.split('fun registerInvalidationObserver', 1)[1].split('读取一个兼容性', 1)[0]
         self.assertLess(registration.index('registerContentObserver'), registration.index('observerRegistered = true'))
-        self.assertIn('registerInvalidationObserver(context)', remote.split('private fun call(', 1)[1])
+        # ANR 修复后 call() 只在后台刷新线程跑，观察者注册随之在后台、用 applicationContext
+        self.assertIn('registerInvalidationObserver(app)', remote.split('private fun call(', 1)[1])
 
     def test_bulk_access_both_notification_entrypoints(self):
         source = (BASE / 'providers/NotificationSettingsProvider.kt').read_text()
