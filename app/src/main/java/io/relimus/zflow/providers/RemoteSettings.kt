@@ -7,38 +7,35 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import io.relimus.zflow.foundation.ReadCache
+import io.relimus.zflow.foundation.StaleCache
 
 /**
  * 供其它进程（SystemUI / Launcher / 被 hook 应用）读取 Z-Flow 设置的工具。
  *
- * 通过 ContentProvider 跨进程读取，并带短缓存避免每次回调都走 Binder。
- * 所有读取都返回“安全默认值”而不是异常，保证读不到设置时不会误改被 hook 应用的行为。
+ * 通过 ContentProvider 跨进程读取，stale-while-revalidate：读路径只碰内存，
+ * 过期/未命中时后台刷新，**调用线程（常是启动器/SystemUI 主线程）永不同步 IPC**
+ * （2026-12-23 启动器 ANR 教训）。冷启动无缓存返回安全默认值并触发预热，
+ * 下一次回调即准确。
  */
 object RemoteSettings {
 
-    private const val CACHE_MS = 250L
+    // 观察者会在设置变更时主动失效，TTL 可以放宽，避免后台刷新过于频繁。
+    private const val CACHE_MS = 3_000L
     private const val FLAG_CACHE_MS = 3_000L
 
-    private val cache = ReadCache<Any>(ttlMillis = CACHE_MS)
-    // 开关和触发区域复用较长缓存；TTL 显式传入同一个内存缓存机制。
-    private val flagCache = ReadCache<Any>(ttlMillis = FLAG_CACHE_MS)
-    private val appKeyCache = ReadCache<Boolean>(ttlMillis = CACHE_MS)
-    @Volatile private var notificationVersion: Long? = null
+    private val cache = StaleCache<Any>(
+        ttlMillis = CACHE_MS, clock = { android.os.SystemClock.uptimeMillis() }
+    )
+    // 开关和触发区域复用较长缓存。
+    private val flagCache = StaleCache<Any>(
+        ttlMillis = FLAG_CACHE_MS, clock = { android.os.SystemClock.uptimeMillis() }
+    )
     private var observerRegistered = false
 
-    /**
-     * 读取黑名单版本号。调用方（含被 hook 的应用进程）可自行与上次记录的版本比对，
-     * 版本变化就丢弃本地缓存的“是否黑名单”结果。
-     */
-    fun fetchBlacklistVersion(context: Context): Long? =
-        fetchVersion(context, BlacklistProvider.METHOD_GET_VERSION, BlacklistProvider.AUTHORITY)
-
+    /** 设置变更：标记过期保留旧值，下一次读后台刷新，不闪冷启动默认值。 */
     fun clearCache() {
-        cache.clear()
-        flagCache.clear()
-        appKeyCache.clear()
-        notificationVersion = null
+        cache.invalidate()
+        flagCache.invalidate()
     }
 
     /**
@@ -72,7 +69,7 @@ object RemoteSettings {
     fun isFeatureEnabledOrNull(context: Context, key: String): Boolean? {
         val cacheKey = "flag:$key"
         val now = android.os.SystemClock.uptimeMillis()
-        return flagCache.getOrLoad(cacheKey, now) {
+        return flagCache.get(cacheKey, now) {
             runCatching {
                 val result = call(
                     context,
@@ -107,7 +104,7 @@ object RemoteSettings {
     fun getRadialTrigger(context: Context): RadialTriggerArea.Config? {
         val cacheKey = "radial_trigger"
         val now = android.os.SystemClock.uptimeMillis()
-        return flagCache.getOrLoad(cacheKey, now) {
+        return flagCache.get(cacheKey, now) {
             runCatching {
                 val result = call(context, NotificationSettingsProvider.METHOD_GET_RADIAL_TRIGGER, null)
                 if (result == null || result.isDenied()) {
@@ -147,7 +144,7 @@ object RemoteSettings {
     fun isNotificationFreeformEnabled(context: Context): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         val cacheKey = "notify_freeform"
-        return cache.getOrLoad(cacheKey, now) {
+        return cache.get(cacheKey, now) {
             runCatching {
                 val result = call(context, NotificationSettingsProvider.METHOD_IS_FREEFORM_ENABLED, null)
                 if (result == null || result.isDenied() ||
@@ -165,15 +162,7 @@ object RemoteSettings {
         val key = "notification_enabled_apps"
         val now = android.os.SystemClock.uptimeMillis()
         @Suppress("UNCHECKED_CAST")
-        return cache.getOrLoad(key, now) {
-            // TTL 命中时不做 IPC；未命中时比对版本并丢弃单包名缓存。
-            val version = fetchVersion(context, NotificationSettingsProvider.METHOD_GET_APP_LIST_VERSION)
-            val cachedVersion = notificationVersion
-            if (version != null && cachedVersion != null && version != cachedVersion) {
-                appKeyCache.clear()
-            }
-            if (version != null) notificationVersion = version
-
+        return cache.get(key, now) {
             runCatching {
                 val bundle = call(context, NotificationSettingsProvider.METHOD_GET_ENABLED_APPS, null)
                 if (bundle == null || bundle.isDenied()) null
@@ -189,39 +178,20 @@ object RemoteSettings {
      */
     fun isNotificationEnabled(context: Context, packageName: String): Boolean {
         if (packageName.isBlank()) return false
-        val now = android.os.SystemClock.uptimeMillis()
-        // 未知名单不转成可缓存的 false；下一次回调仍可重试 Provider。
-        return appKeyCache.getOrLoad(packageName, now) {
-            getNotificationEnabledApps(context)?.contains(packageName)
-        } ?: false
+        // 冷启动名单未预热时返回 false（通知走原生打开），后台刷新后下一次准确。
+        return getNotificationEnabledApps(context)?.contains(packageName) ?: false
     }
 
-    /** 读取名单版本号；查询失败返回 null（退化为 TTL 缓存）。 */
-    private fun fetchVersion(
-        context: Context,
-        method: String,
-        authority: String? = null
-    ): Long? = runCatching {
-        val bundle = call(context, method, null, authority)
-        if (bundle == null || bundle.isDenied() ||
-            !bundle.containsKey(NotificationSettingsProvider.EXTRA_VERSION)) null
-        else bundle.getLong(NotificationSettingsProvider.EXTRA_VERSION, 0L)
-    }.getOrNull()
-
     /**
-     * @param authority 目标 Provider；版本号查询会命中不同 authority，
-     *                  写死 notification 的 authority 会让横屏/黑名单缓存永远拿不到版本。
+     * 同步 Provider 往返。**只允许在 StaleCache 后台刷新线程调用**，
+     * 读路径（主线程/输入回调）绝不能直接走到这里。
      */
-    private fun call(
-        context: Context,
-        method: String,
-        extras: Bundle?,
-        authority: String? = null
-    ): Bundle? {
-        // Lazily register in every consuming process before the first read.
-        registerInvalidationObserver(context)
-        return context.contentResolver.call(
-            Uri.parse("content://${authority ?: NotificationSettingsProvider.AUTHORITY}"),
+    private fun call(context: Context, method: String, extras: Bundle?): Bundle? {
+        val app = context.applicationContext ?: context
+        // 观察者注册本身也是 Binder 调用，同样只在后台线程做。
+        registerInvalidationObserver(app)
+        return app.contentResolver.call(
+            Uri.parse("content://${NotificationSettingsProvider.AUTHORITY}"),
             method,
             null,
             extras

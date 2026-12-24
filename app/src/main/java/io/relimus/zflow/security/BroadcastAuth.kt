@@ -65,15 +65,55 @@ object BroadcastAuth {
             runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()
         }
 
-    /** Every fetch crosses Binder; extras never decide who may fetch a capability. */
-    fun attach(context: Context, intent: Intent) {
+    // token 是 5 分钟窗口 HMAC（当前+上一窗口有效），领到后至少 5 分钟可用。
+    // 缓存 4 分钟：attach 常在手势结束的主线程，命中缓存零 IPC；
+    // 年龄过半时后台预刷新，冷启动无缓存才同步领一次（且手势路径会提前 prewarm）。
+    private const val TOKEN_CACHE_MS = 4 * 60 * 1000L
+    private class CachedToken(val uid: Int, val token: String, val at: Long)
+    @Volatile private var cachedToken: CachedToken? = null
+    @Volatile private var tokenRefreshInFlight = false
+
+    /** 手势/通知路径提前调用：后台领 token，attach 时直接命中缓存。非阻塞。 */
+    fun prewarm(context: Context) {
+        val cached = cachedToken
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (cached != null && now - cached.at < TOKEN_CACHE_MS / 2) return
+        if (tokenRefreshInFlight) return
+        tokenRefreshInFlight = true
+        val app = context.applicationContext ?: context
+        io.relimus.zflow.foundation.StaleCache.sharedExecutor.execute {
+            try {
+                fetchToken(app)
+            } catch (_: Throwable) {
+                // 预热失败不打扰：attach 冷路径仍会同步领并把错误抛给调用方。
+            } finally {
+                tokenRefreshInFlight = false
+            }
+        }
+    }
+
+    private fun fetchToken(context: Context): CachedToken {
         val result = context.contentResolver.call(Uri.parse("content://$AUTHORITY"), METHOD, null, null)
             ?: throw SecurityException("Z-Flow capability unavailable")
         val uid = result.getInt(UID, -1)
         val token = result.getString(TOKEN)
         if (uid != android.os.Process.myUid() || token == null || token.length != 64)
             throw SecurityException("Invalid Z-Flow capability")
-        intent.putExtra(UID, uid).putExtra(TOKEN, token)
+        return CachedToken(uid, token, android.os.SystemClock.elapsedRealtime())
+            .also { cachedToken = it }
+    }
+
+    /** Every fetch crosses Binder; extras never decide who may fetch a capability. */
+    fun attach(context: Context, intent: Intent) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = cachedToken
+        val entry = if (cached != null && now - cached.at < TOKEN_CACHE_MS) {
+            if (now - cached.at >= TOKEN_CACHE_MS / 2) prewarm(context)
+            cached
+        } else {
+            fetchToken(context)
+        }
+        intent.putExtra(UID, entry.uid).putExtra(TOKEN, entry.token)
     }
 
     fun issue(context: Context, callingUid: Int): Bundle {

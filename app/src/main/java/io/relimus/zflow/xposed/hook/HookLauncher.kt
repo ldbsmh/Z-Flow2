@@ -20,7 +20,6 @@ import io.github.kyuubiran.ezxhelper.core.util.ClassUtil.loadClass
 import io.relimus.zflow.R
 import io.relimus.zflow.app.ZFlow
 import io.relimus.zflow.broadcast.StartFreeformReceiver
-import io.relimus.zflow.providers.BlacklistProvider
 import io.relimus.zflow.providers.RemoteSettings
 import io.relimus.zflow.utils.cast
 import io.relimus.zflow.xposed.hook.utils.XLog
@@ -474,21 +473,8 @@ object HookLauncher {
         return 0
     }
 
-    private fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean {
-        val packageName = componentName?.packageName ?: return false
-
-        return runCatching {
-            context.contentResolver.call(
-                Uri.parse("content://${BlacklistProvider.AUTHORITY}"),
-                BlacklistProvider.METHOD_IS_BLACKLISTED,
-                null,
-                Bundle().apply {
-                    putString(BlacklistProvider.EXTRA_PACKAGE_NAME, packageName)
-                    putInt(BlacklistProvider.EXTRA_USER_ID, userId)
-                }
-            )?.getBoolean(BlacklistProvider.EXTRA_RESULT, false) ?: false
-        }.onFailure {
-            XLog.e("$TAG isBlacklisted provider failed: pkg=$packageName userId=$userId", it)
-        }.getOrDefault(false)
-    }
+    // 长按菜单在启动器主线程创建：走 SwipeListCache 的非阻塞缓存，
+    // 绝不在这里同步 ContentResolver.call（2026-12-23 ANR 同类问题）。
+    private fun isBlacklisted(context: Context, componentName: ComponentName?, userId: Int): Boolean =
+        SwipeListCache.isBlacklisted(context, componentName, userId)
 }

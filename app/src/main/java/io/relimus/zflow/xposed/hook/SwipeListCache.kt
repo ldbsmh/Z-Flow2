@@ -5,99 +5,47 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import io.relimus.zflow.foundation.StaleCache
 import io.relimus.zflow.providers.BlacklistProvider
 import io.relimus.zflow.providers.LandscapeAppsProvider
 import io.relimus.zflow.providers.ProviderAccess
+import io.relimus.zflow.security.BroadcastAuth
 import io.relimus.zflow.xposed.hook.utils.XLog
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 手势热路径上的两份名单查询（黑名单 / 横屏名单）与它们的版本校验缓存。
+ * 手势热路径上的两份名单查询（黑名单 / 横屏名单）。
  *
- * 从 HookSwipeGesture 搬出（原 165 行）：缓存有效期 [CACHE_REVALIDATE_MS] 内直接命中本地值不碰 Binder，
- * 过期后先取 Provider 版本号，版本变了才清空。两条查询都「失败 fail-open」——最终裁决在 App 进程
- * 的 FreeformRequestHandler（Room 查询，fail-closed）。
+ * 2026-12-23 启动器 ANR 后改成 stale-while-revalidate：查询只读内存缓存，
+ * 过期/未命中时把 Provider 往返丢到后台线程，**输入/主线程永不同步 IPC**。
+ * 代价：冷启动第一次手势名单按未命中（false，fail-open）处理，后台预热完成
+ * 后下一次手势即准确；名单修改最迟一次后台往返后生效。最终裁决仍在 App
+ * 进程 FreeformRequestHandler（Room，fail-closed），fail-open 不放行黑名单应用。
+ *
+ * 失败（拒绝/空返回/异常）不写缓存、保留旧值并退避，见 [StaleCache]。
+ * 每个被 hook 的进程各有一份缓存（object 天然按进程隔离）。
  */
 internal object SwipeListCache {
 
-    /** 名单缓存的版本校验间隔：窗口内直接命中本地值，不发 Binder。 */
-    private const val CACHE_REVALIDATE_MS = 3_000L
+    /** 名单缓存有效期：窗口内直接命中；过期返回旧值并后台校验版本+重查。 */
+    private const val CACHE_TTL_MS = 3_000L
 
-    /** 缓存条目上限；被 hook 的进程长期存活，超出后整体清空重新填充。 */
-    private const val CACHE_MAX_ENTRIES = 512
+    private val blacklistCache = StaleCache<Boolean>(
+        ttlMillis = CACHE_TTL_MS,
+        clock = { SystemClock.elapsedRealtime() },
+    )
+    private val landscapeCache = StaleCache<Boolean>(
+        ttlMillis = CACHE_TTL_MS,
+        clock = { SystemClock.elapsedRealtime() },
+    )
 
-    /**
-     * Provider 失败（拒绝 / 空返回 / 异常）后的退避窗口。
-     *
-     * 失败的 false **不写进名单缓存**（那会把「读不到」伪装成「确认不在名单」，
-     * 且要等版本变化才纠正）；但热路径也不能每条回调都重试 Binder，
-     * 所以失败后 1 秒内直接退回旧缓存值/false，不再发请求。
-     */
-    private const val FAILURE_BACKOFF_MS = 1_000L
+    /** 各名单上次确认的 Provider 版本号；仅后台刷新线程读写。 */
+    @Volatile private var blacklistVersion: Long? = null
+    @Volatile private var landscapeVersion: Long? = null
 
-    private fun ConcurrentHashMap<String, Boolean>.putBounded(key: String, value: Boolean) {
-        if (size >= CACHE_MAX_ENTRIES) clear()
-        put(key, value)
-    }
-
-    private val landscapeAppCache = ConcurrentHashMap<String, Boolean>()
-
-    /** 横屏名单版本号；与 Provider 自增的版本号比对，决定缓存是否有效。 */
-    @Volatile
-    private var landscapeListVersion: Long? = null
-
-    /** 上次校验横屏名单版本号的时间，语义同 blacklistCheckedAt。 */
-    @Volatile
-    private var landscapeCheckedAt = -CACHE_REVALIDATE_MS
-
-    /** 横屏名单上次 Provider 失败时间，退避窗口内不再发 Binder。 */
-    @Volatile
-    private var landscapeFailureAt = -FAILURE_BACKOFF_MS
-
-    private val blacklistCache = ConcurrentHashMap<String, Boolean>()
-
-    @Volatile
-    private var blacklistVersion: Long? = null
-
-    /** 上次向 Provider 校验版本号的时间；窗口内不再发 Binder。 */
-    @Volatile
-    private var blacklistCheckedAt = -CACHE_REVALIDATE_MS
-
-    /** 黑名单上次 Provider 失败时间，退避窗口内不再发 Binder。 */
-    @Volatile
-    private var blacklistFailureAt = -FAILURE_BACKOFF_MS
-
-    /** 主动让两份名单缓存立即失效（下一次查询重新校验版本，也允许立刻重试失败）。 */
+    /** 设置页写入后主动失效：保留旧值，下一次查询后台刷新。 */
     fun invalidate() {
-        blacklistCheckedAt = -CACHE_REVALIDATE_MS
-        landscapeCheckedAt = -CACHE_REVALIDATE_MS
-        blacklistFailureAt = -FAILURE_BACKOFF_MS
-        landscapeFailureAt = -FAILURE_BACKOFF_MS
-    }
-
-    internal fun providerVersion(
-        context: Context,
-        authority: String,
-        method: String
-    ): Long? = try {
-        val bundle = context.contentResolver.call(
-            Uri.parse("content://$authority"),
-            method,
-            null,
-            null
-        )
-        // 拒绝/畸形返回没有 version 字段：不能用默认值 0 冒充真实版本号，
-        // 那会把缓存误判成「版本变了」整体清空，或把校验窗口误续上。
-        // 两个 Provider 的版本字段名都是 "version"。
-        if (bundle == null || ProviderAccess.isDenied(bundle) ||
-            !bundle.containsKey("version")
-        ) {
-            null
-        } else {
-            bundle.getLong("version", 0L)
-        }
-    } catch (_: Throwable) {
-        null
+        blacklistCache.invalidate()
+        landscapeCache.invalidate()
     }
 
     internal fun isBlacklisted(
@@ -105,149 +53,69 @@ internal object SwipeListCache {
         componentName: ComponentName?,
         userId: Int
     ): Boolean {
-        val packageName =
-            componentName?.packageName
-                ?: return false
-
-        val cacheKey = "$packageName|$userId"
-
-        return try {
-            /*
-             * 手势热路径（每次缩放/滑动回调都会走到这里）：
-             * 只要缓存有效且距离上次版本校验还在 [CACHE_REVALIDATE_MS] 内，
-             * 就直接返回本地结果，一次 Binder 都不发。
-             * 超过窗口后才去取一次版本号，版本变了就整体失效。
-             *
-             * 代价是名单修改最迟 [CACHE_REVALIDATE_MS] 后才对手势生效，
-             * 对“把某应用加入黑名单”这种低频操作可以接受；
-             * 设置页写入后还会通过 [invalidateListCaches] 主动置零窗口立即生效。
-             */
-            val now = SystemClock.elapsedRealtime()
-            // 窗口内直接命中本地值（真 false 也缓存，空名单不重复查 Binder）。
-            // checkedAt 只在版本校验/真实查询成功时更新，失败不会误续窗口。
-            if (now - blacklistCheckedAt < CACHE_REVALIDATE_MS) {
-                blacklistCache[cacheKey]?.let { return it }
-            }
-            // Provider 刚失败过：退避窗口内不重试，退回旧缓存值/false（fail-open）。
-            if (now - blacklistFailureAt < FAILURE_BACKOFF_MS) {
-                return blacklistCache[cacheKey] ?: false
-            }
-
-            val version = providerVersion(
-                context,
-                BlacklistProvider.AUTHORITY,
-                BlacklistProvider.METHOD_GET_VERSION
-            )
-            if (version != null) {
-                blacklistFailureAt = -FAILURE_BACKOFF_MS
-                if (version == blacklistVersion) {
-                    blacklistCheckedAt = now
-                    blacklistCache[cacheKey]?.let { return it }
-                } else {
-                    blacklistVersion = version
-                    blacklistCheckedAt = now
-                    blacklistCache.clear()
-                }
-            }
-
-            val bundle = context.contentResolver.call(
-                Uri.parse(
-                    "content://${BlacklistProvider.AUTHORITY}"
-                ),
-                BlacklistProvider.METHOD_IS_BLACKLISTED,
-                null,
-                Bundle().apply {
-                    putString(
-                        BlacklistProvider.EXTRA_PACKAGE_NAME,
-                        packageName
-                    )
-
-                    putInt(
-                        BlacklistProvider.EXTRA_USER_ID,
-                        userId
-                    )
-                }
-            )
-            /*
-             * 拒绝/空返回/缺字段 = 查询失败，不是「确认不在黑名单」：
-             * 绝不能把默认 false 写进缓存（以前就是这样，拒绝被缓存成放行，
-             * 要等名单版本变化才纠正）。只记失败时间退避，返回旧缓存/false。
-             */
-            if (bundle == null || ProviderAccess.isDenied(bundle) ||
-                !bundle.containsKey(BlacklistProvider.EXTRA_RESULT)
-            ) {
-                blacklistFailureAt = now
-                XLog.d(
-                    "[ZFlowSwipe] blacklist query denied/empty, fallback=" +
-                        "${blacklistCache[cacheKey] ?: false} pkg=$packageName"
-                )
-                return blacklistCache[cacheKey] ?: false
-            }
-            val result = bundle.getBoolean(BlacklistProvider.EXTRA_RESULT, false)
-            blacklistCache.putBounded(cacheKey, result)
-            // 真实查询成功也续校验窗口：版本号接口被拒但单查可用时，
-            // 不至于每条热路径回调都先撞一次版本 Binder。
-            blacklistCheckedAt = now
-            result
-        } catch (_: Throwable) {
-            /*
-             * 第三轮审查把 isBlacklisted 改成“查询失败 → fail-closed”，
-             * 但 provider 查询失败时返回的是带 EXTRA_DENIED 的空 Bundle，
-             * getBoolean 取不到值会落到默认 false —— 于是“拒绝”被当成了“放行”。
-             *
-             * 手势这边必须 fail-open：
-             *  - Provider 不可用（Z-Flow 进程被杀、正在升级、LSPosed 作用域刚注入）
-             *    是常态，若按“黑名单”处理，用户会周期性遇到“手势完全没反应”，
-             *    而且没有任何提示，属于把安全策略的代价转嫁给了主功能。
-             *  - 真正的黑名单校验还有一道在 App 进程内
-             *    （FreeformRequestHandler 直接查 Room，失败才拒绝），
-             *    所以这里放宽不会让黑名单应用被打开。
-             *
-             * 结论：hook 侧只负责“尽量过滤”，最终裁决留给 App 进程。
-             */
-            blacklistFailureAt = SystemClock.elapsedRealtime()
-            XLog.d("[ZFlowSwipe] blacklist query failed, fallback=${
-                blacklistCache[cacheKey] ?: false
-            } pkg=$packageName")
-            blacklistCache[cacheKey] ?: false
-        }
+        val packageName = componentName?.packageName ?: return false
+        val app = context.applicationContext ?: context
+        BroadcastAuth.prewarm(app)
+        return blacklistCache.get("$packageName|$userId", SystemClock.elapsedRealtime()) {
+            loadBlacklisted(app, packageName, userId)
+        } ?: false
     }
 
     internal fun isInLandscapeAppList(
         context: Context,
         packageName: String
     ): Boolean {
-        return try {
-            /*
-             * 与黑名单同一套策略：时间窗口内的缓存直接命中，不发 Binder。
-             * 窗口外的首次调用才校验一次版本号。
-             */
-            val now = SystemClock.elapsedRealtime()
-            if (now - landscapeCheckedAt < CACHE_REVALIDATE_MS) {
-                landscapeAppCache[packageName]?.let { return it }
-            }
-            if (now - landscapeFailureAt < FAILURE_BACKOFF_MS) {
-                return landscapeAppCache[packageName] ?: false
-            }
+        val app = context.applicationContext ?: context
+        BroadcastAuth.prewarm(app)
+        return landscapeCache.get(packageName, SystemClock.elapsedRealtime()) {
+            loadLandscape(app, packageName)
+        } ?: false
+    }
 
-            val version = providerVersion(
-                context,
-                LandscapeAppsProvider.AUTHORITY,
-                LandscapeAppsProvider.METHOD_GET_VERSION
-            )
-            if (version != null) {
-                landscapeFailureAt = -FAILURE_BACKOFF_MS
-                if (version == landscapeListVersion) {
-                    landscapeCheckedAt = now
-                    landscapeAppCache[packageName]?.let { return it }
-                } else {
-                    landscapeListVersion = version
-                    landscapeCheckedAt = now
-                    landscapeAppCache.clear()
+    // ---- 以下只在后台刷新线程执行，允许同步 Binder ----
+
+    private fun loadBlacklisted(context: Context, packageName: String, userId: Int): Boolean? {
+        val version = providerVersion(
+            context, BlacklistProvider.AUTHORITY, BlacklistProvider.METHOD_GET_VERSION
+        )
+        if (version != null && version != blacklistVersion) {
+            blacklistVersion = version
+            // 版本变了：其余条目全部过期（保留旧值待各自后台重查）。
+            blacklistCache.invalidate()
+        }
+        val bundle = try {
+            context.contentResolver.call(
+                Uri.parse("content://${BlacklistProvider.AUTHORITY}"),
+                BlacklistProvider.METHOD_IS_BLACKLISTED,
+                null,
+                Bundle().apply {
+                    putString(BlacklistProvider.EXTRA_PACKAGE_NAME, packageName)
+                    putInt(BlacklistProvider.EXTRA_USER_ID, userId)
                 }
-            }
+            )
+        } catch (t: Throwable) {
+            XLog.d("[ZFlowSwipe] blacklist query failed pkg=$packageName ${t.javaClass.simpleName}")
+            return null
+        }
+        if (bundle == null || ProviderAccess.isDenied(bundle) ||
+            !bundle.containsKey(BlacklistProvider.EXTRA_RESULT)
+        ) {
+            XLog.d("[ZFlowSwipe] blacklist query denied/empty pkg=$packageName")
+            return null
+        }
+        return bundle.getBoolean(BlacklistProvider.EXTRA_RESULT, false)
+    }
 
-            val bundle = context.contentResolver.call(
+    private fun loadLandscape(context: Context, packageName: String): Boolean? {
+        val version = providerVersion(
+            context, LandscapeAppsProvider.AUTHORITY, LandscapeAppsProvider.METHOD_GET_VERSION
+        )
+        if (version != null && version != landscapeVersion) {
+            landscapeVersion = version
+            landscapeCache.invalidate()
+        }
+        val bundle = try {
+            context.contentResolver.call(
                 Uri.parse("content://${LandscapeAppsProvider.AUTHORITY}"),
                 LandscapeAppsProvider.METHOD_IS_LANDSCAPE,
                 null,
@@ -255,21 +123,28 @@ internal object SwipeListCache {
                     putString(LandscapeAppsProvider.EXTRA_PACKAGE_NAME, packageName)
                 }
             )
-            // 同黑名单：拒绝/空返回/缺字段的 false 不写缓存，只退避后退回旧值。
-            if (bundle == null || ProviderAccess.isDenied(bundle) ||
-                !bundle.containsKey(LandscapeAppsProvider.EXTRA_RESULT)
-            ) {
-                landscapeFailureAt = now
-                return landscapeAppCache[packageName] ?: false
-            }
-            val result = bundle.getBoolean(LandscapeAppsProvider.EXTRA_RESULT, false)
-            landscapeAppCache.putBounded(packageName, result)
-            landscapeCheckedAt = now
-            result
         } catch (_: Throwable) {
-            // Provider 暂不可用时退回缓存值，缓存也为空则按“非横屏”处理
-            landscapeFailureAt = SystemClock.elapsedRealtime()
-            landscapeAppCache[packageName] ?: false
+            return null
         }
+        if (bundle == null || ProviderAccess.isDenied(bundle) ||
+            !bundle.containsKey(LandscapeAppsProvider.EXTRA_RESULT)
+        ) {
+            return null
+        }
+        return bundle.getBoolean(LandscapeAppsProvider.EXTRA_RESULT, false)
+    }
+
+    private fun providerVersion(context: Context, authority: String, method: String): Long? = try {
+        val bundle = context.contentResolver.call(
+            Uri.parse("content://$authority"), method, null, null
+        )
+        // 拒绝/畸形返回没有 version 字段：不能用默认值 0 冒充真实版本号。
+        if (bundle == null || ProviderAccess.isDenied(bundle) || !bundle.containsKey("version")) {
+            null
+        } else {
+            bundle.getLong("version", 0L)
+        }
+    } catch (_: Throwable) {
+        null
     }
 }

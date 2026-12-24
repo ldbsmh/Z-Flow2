@@ -115,8 +115,8 @@ internal class RadialGestureController(
     /**
      * 触发点配置（哪一侧、离底边多高）。
      *
-     * 读失败时沿用上一次成功的值，并在 3 秒内不再重试：这个调用点就在 ACTION_DOWN
-     * 里，每条手势都撞一次不可用的 Provider 会直接拖慢输入分发。
+     * RemoteSettings 已是 stale-while-revalidate 非阻塞读；这里再留一层旧值兜底，
+     * 冷启动未预热时用上次配置，3 秒内不重复问。
      */
     private fun triggerConfig(context: Context): RadialTriggerArea.Config {
         val now = SystemClock.uptimeMillis()
@@ -249,6 +249,8 @@ internal class RadialGestureController(
         )
         // 从这里起事件归我们暂扣，必须有超时兜底：UP 丢失时不能一直扣着。
         armRadialWatchdog()
+        // 后台预热轮盘名单：展开发生在随后的 MOVE 回调，只读内存不做 IPC。
+        RadialMenuController.prewarm(safeContext)
 
         /*
          * 注意：这里**不**抢输入。

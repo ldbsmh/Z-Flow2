@@ -16,6 +16,7 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import io.github.kyuubiran.ezxhelper.core.util.ClassUtil.loadClass
 import io.relimus.zflow.broadcast.StartFreeformReceiver
+import io.relimus.zflow.security.BroadcastAuth
 import io.relimus.zflow.providers.RemoteSettings
 import io.relimus.zflow.xposed.hook.utils.XLog
 import java.lang.reflect.Field
@@ -114,6 +115,7 @@ object HookNotificationAction {
      * 顺序与上游一致：先开关/名单，息屏时不问 Keyguard。
      */
     private fun ready(context: Context, packageName: String): Boolean {
+        BroadcastAuth.prewarm(context)
         if (!RemoteSettings.isNotificationFreeformEnabled(context)) return false
         if (!RemoteSettings.isNotificationEnabled(context, packageName)) return false
         val power = context.getSystemService(PowerManager::class.java) ?: return false
