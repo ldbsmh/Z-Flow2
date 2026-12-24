@@ -180,7 +180,7 @@ final class WindowEngine {
         return WindowSet.entryInputPending(visible(s),s.state().restoring(),s.state().closing(),s.state().fullTransition(),s.screenSuspended,
             s.prioritySuspended,s.rotation.active(),s.state().entering(),s.cover!=null,s.coverFullscreen);
     }
-    /** 把「打开即迷你」翻译成一条标准的 MINI 控制指令，复用已有的形态切换。 */
+    /** 把「打开落迷你」翻译成一条标准的 MINI 控制指令，复用已有的形态切换。 */
     private Intent miniControl(Session s){
         return new Intent(Wire.COMMAND).putExtra("protocol",Wire.PROTOCOL).putExtra("op","MINI")
             .putExtra("taskId",s.taskId).putExtra("token",s.token).putExtra("hideRecents",hideRecents);
@@ -198,7 +198,10 @@ final class WindowEngine {
         if(pending!=null)handler.post(()->{if(visible(s)&&!s.state().restoring()&&!s.state().closing())command(pending);});
     }
     /**
-     * 出生即迷你的会话（卡片上滑）：补上 {@code state("mini")} 原本由 animate() 收尾做的那几步。
+     * 入场收尾时已是迷你形态的会话（如入场中手势收成迷你）：补上
+     * {@code state("mini")} 原本由 animate() 收尾做的那几步。
+     * 卡片触发的新会话已改 normal 入场后落 mini，正常走 animate 收尾，
+     * 这里保留作兜底。
      *
      * 迷你窗不该持有焦点，否则桌面/最近任务会被它抢走，返回键也跟着乱；
      * 这几步失败不影响窗口本身，只记一条日志。
@@ -1014,7 +1017,9 @@ final class WindowEngine {
                 if(retained!=null){
                     if(!presentExisting(retained,false)){if(waitStart(i))return;throw new EntryNotReady();}
                     // 多任务卡片上滑：这个应用已经有窗口了，把它收成迷你窗，而不是留在默认窗。
-                    if(i.getBooleanExtra("mini",false))queueMini(retained);
+                    // 已有会话没有入场序列，直接 queueMini（EntryFormPolicy.RETAINED_MINI）。
+                    if(EntryFormPolicy.queueMiniImmediately(
+                        EntryFormPolicy.plan(i.getBooleanExtra("mini",false),true)))queueMini(retained);
                     completeOpen(i,true);return;
                 }
                 try{s = snapshot(requestTask, pkg, token,i.getBooleanExtra("allowInheritedFreeform",false),targetUser);}
@@ -1037,21 +1042,36 @@ final class WindowEngine {
                     a.call(atm,"deferWindowLayout");
                     try {
                         /*
-                         * 卡片上滑：一开始就按迷你窗布局。
+                         * 卡片上滑（mini=true）改走长按的 normal 入场序列，
+                         * mini 只是落点（EntryFormPolicy.NORMAL_THEN_MINI）。
                          *
-                         * 之前是「按默认窗入场，入场结束后再发一条 MINI」，用户看到的是
-                         * 一个完整默认窗先出来、约 1 秒后缩成迷你窗。现在把形态在第一次
-                         * 布局之前就定好，入场动画直接长到迷你尺寸，没有二次变形。
+                         * 此前「出生即迷你」（START_MINI + 迷你 placement +
+                         * disableDim，入场收尾 settleAsMini 摘焦点）是为避免
+                         * 默认窗先出来约 1 秒再缩迷你的 UX 改动；真机证伪：
+                         * 横屏应用卡片触发小窗、转回竖屏黑屏，三轮绘制恢复
+                         * 兜底未生效，而长按 normal 入场无黑屏。出生即迷你
+                         * 时 activity 易被原生暂停、旋转后不重绘。
+                         *
+                         * 现在几何/cover/dim/焦点/resume 与 mini=false 完全
+                         * 一致地完整入场（taskId 保留，不开错同包多任务），
+                         * MINI 指令挂 entryControl，completeEntryInput 在
+                         * focusExpanded 原生焦点 resume 之后立刻 post 执行，
+                         * 经 state("mini")/animate 落到迷你形态（cascadeMini
+                         * 避让已挂迷你窗、animate 收尾摘焦点+yield+resumeMini
+                         * 都在那条已验证路径里）。视觉上 cover 淡出（150ms）
+                         * 露出默认窗后随即 320ms 缩成迷你，不再有约 1 秒的
+                         * 静态默认窗；入场期间用户手势/新指令仍可覆盖
+                         * entryControl（最新意图优先，与 retained 一致）。
                          */
-                        boolean startMini=i.getBooleanExtra("mini",false);
-                        if(startMini)s.advance(WindowSessionState.Event.START_MINI);
-                        prepareGeometry(s); // Bounds hook must know the canvas before switching mode.
-                        if(startMini){
-                            // 出生即迷你的窗口要避开已经挂着的迷你窗，否则完全重叠。
-                            s.placement=cascadeMini(s,s.placement);s.miniPlacement=s.placement;
+                        EntryFormPolicy.Plan entryPlan=
+                            EntryFormPolicy.plan(i.getBooleanExtra("mini",false),false);
+                        if(EntryFormPolicy.deferMiniToEntryControl(entryPlan)){
+                            s.entryControl=miniControl(s);
+                            log.accept("MINI_LANDING_QUEUED task="+s.taskId
+                                +" entryFrame="+EntryFormPolicy.entryFrame(entryPlan));
                         }
+                        prepareGeometry(s); // Bounds hook must know the canvas before switching mode.
                         s.decoration=new TaskDecoration(a);
-                        if(startMini)s.decoration.disableDim();
                         // Bug3：改 bounds/模式之前采样接管前状态。最近任务里的任务
                         // 暂停中、bounds 是全屏（横屏时为横屏全屏），isDrawn 是残留值；
                         // 这类入场必须等接管后的真实绘制，遮罩不能凭残留值放行黑窗。
@@ -1167,7 +1187,8 @@ final class WindowEngine {
                     if(!presentExisting(retained,request.getBooleanExtra("wakeStep",false))){
                         waitOpen(request,attempt,"wait-session",retained.taskId);return;
                     }
-                    if(request.getBooleanExtra("mini",false))queueMini(retained);
+                    if(EntryFormPolicy.queueMiniImmediately(
+                        EntryFormPolicy.plan(request.getBooleanExtra("mini",false),true)))queueMini(retained);
                     request.putExtra("taskId",retained.taskId);completeOpen(request,true);report("REOPEN");return;
                 }
             }
@@ -2236,7 +2257,7 @@ final class WindowEngine {
         log.accept("OPEN_TASK_FROM_RECENTS task="+taskId+" pkg="+pkg);
         return task;
     }
-    /** 把「打开即迷你」排进会话：入场还没结束就挂成待执行指令，否则立刻补一条 MINI。 */
+    /** 把「打开落迷你」排进已有会话：入场还没结束就挂成待执行指令，否则立刻补一条 MINI。 */
     private void queueMini(Session s){
         if(s==null||s.state().restoring()||s.state().closing())return;
         // 已有会话被卡片上滑收成迷你窗同样走绘制保证：暂停未绘制时主动恢复，
@@ -2502,9 +2523,10 @@ final class WindowEngine {
 
     private static RectF visualBounds(Geometry.Placement p){return new RectF(p.x(),p.y(),p.x()+p.width()*p.scale(),p.y()+p.height()*p.scale());}
     /**
-     * 多个迷你窗都出生在右上角的同一个位置，必须错开。
+     * 多个迷你窗的默认落点都在右上角同一个位置，必须错开。
      *
-     * 优先向下堆叠，碰到安全区底部就换到左边一列。只处理“出生即迷你”的新窗口；
+     * 优先向下堆叠，碰到安全区底部就换到左边一列。由 state("mini")
+     * 计算落点时调用（卡片落 mini、手动收迷你都走这里）；
      * 用户自己拖动过之后的窗口不再被自动挪位。
      */
     private Geometry.Placement cascadeMini(Session s,Geometry.Placement base){
@@ -3705,10 +3727,11 @@ final class WindowEngine {
                 if(s.state().entering()&&!s.entryStarted){
                     s.entryStarted=true;
                     /*
-                     * 出生即迷你的会话（卡片上滑）没有后续的 MINI 指令，这里就是它唯一
-                     * 的「入场结束」。barAlpha 同时驱动把手条和 dim 层：给 1 会让整块
+                     * barAlpha 同时驱动把手条和 dim 层：迷你形态给 1 会让整块
                      * 屏幕按 dimAmount 变暗（迷你窗太小，暗区全露在外面），用户看到的就是
-                     * 「小窗以外全黑了而且点不动」。所以按最终形态取，迷你窗一律 0。
+                     * 「小窗以外全黑了而且点不动」。所以按当前形态取，迷你窗一律 0。
+                     * 卡片触发的新会话入场期是 normal（barAlpha=1、dim 正常），
+                     * 落 mini 时 animate 把 barAlpha/dim 一起淡到 0。
                      */
                     if(s.cover!=null){s.advance(WindowSessionState.Event.COVER_READY);s.opacity=1;s.barAlpha="mini".equals(s.state().frame())?0:1;try{synchronized(lock){renderFrame(s);}}catch(Exception e){failure(s,e);}}
                     else visibility(s,true);

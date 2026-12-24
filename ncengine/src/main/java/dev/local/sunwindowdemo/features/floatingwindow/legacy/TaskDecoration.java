@@ -15,9 +15,10 @@ final class TaskDecoration {
     private boolean drawn,dimReady,dimEnabled=true;
     void enableDim(){dimEnabled=true;}
     /**
-     * 出生即迷你的会话不会经过 MINI 指令，也就没有把 dim 收掉的那一步。
-     * 迷你窗只占一小块，dim 覆盖的是整块 parent，等于给整个屏幕压一层暗色，
-     * 所以这一类会话从第一次布局起就不该有 dim。
+     * 关闭 dim 层。卡片触发改 normal 入场后落 mini，dim 由 animate 的
+     * barAlpha 淡出收掉，本方法暂无生产调用方；保守保留不删，
+     * 若将来再有「不经 MINI 指令直接迷你」的路径仍可用。
+     * 迷你窗只占一小块，dim 覆盖的是整块 parent，等于给整个屏幕压一层暗色。
      */
     void disableDim(){dimEnabled=false;}
     void transferDimTo(TaskDecoration next,Object task)throws Exception{
