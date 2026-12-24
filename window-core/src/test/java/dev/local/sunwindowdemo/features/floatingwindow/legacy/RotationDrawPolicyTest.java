@@ -172,6 +172,27 @@ public class RotationDrawPolicyTest {
     }
 
     @Test
+    public void freshRequiredAtArmWhenMiniCanvasOrientationDiffersFromDisplay() {
+        // PR#9 假阳性核心：横屏游戏迷你画布转回竖屏 display，武装即要求
+        // 新帧，残留 drawn/resumed/配置全真也不能首轮 READY。
+        assertTrue(RotationDrawPolicy.freshRequiredAtArm(false, true, true, false));
+        assertTrue(RotationDrawPolicy.freshRequiredAtArm(false, true, false, true));
+        // 朝向一致不要求新帧：静态页旋转不闪烁、不被逼硬 relayout
+        assertFalse(RotationDrawPolicy.freshRequiredAtArm(false, true, true, true));
+        assertFalse(RotationDrawPolicy.freshRequiredAtArm(false, true, false, false));
+        // 默认窗不因朝向不一致默认要求（仍由不健康采样置位）
+        assertFalse(RotationDrawPolicy.freshRequiredAtArm(false, false, true, false));
+        // 入场未完成的要求在任何形态/朝向下都保留
+        assertTrue(RotationDrawPolicy.freshRequiredAtArm(true, false, false, false));
+        assertTrue(RotationDrawPolicy.freshRequiredAtArm(true, true, false, false));
+        // 武装要求新帧后：无新帧证据时健康采样也只是 KICK，有证据才 READY
+        assertEquals(EntryDrawPolicy.Action.KICK, RotationDrawPolicy.decide(
+                facts(true, true, false, true, true, true, true, true, false, false, 0, 0, 0)));
+        assertEquals(EntryDrawPolicy.Action.READY, RotationDrawPolicy.decide(
+                facts(true, true, true, true, true, true, true, true, false, false, 0, 0, 1)));
+    }
+
+    @Test
     public void armAfterRefreshOnlyWhenGateMissedRotation() {
         // 门控钩子漏检、refresh 才发现旋转：武装
         assertTrue(RotationDrawPolicy.armAfterRefresh(true, false, false, false));

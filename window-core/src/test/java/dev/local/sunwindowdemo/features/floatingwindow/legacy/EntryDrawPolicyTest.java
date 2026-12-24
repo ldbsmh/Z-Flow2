@@ -184,14 +184,18 @@ public class EntryDrawPolicyTest {
     }
 
     @Test
-    public void freshFromDrawTransitionDoesNotNeedFinishDrawingHook() {
-        // 接管后采样到未绘制，之后已绘制：必然是接管后的新帧
-        assertTrue(EntryDrawPolicy.freshFromDrawTransition(true, false, true));
-        // 主窗口换对象后已绘制：新窗口的绘制同样算新帧
-        assertTrue(EntryDrawPolicy.freshFromDrawTransition(false, true, true));
-        // 一直已绘制且窗口未换：可能是残留 isDrawn，不算
-        assertFalse(EntryDrawPolicy.freshFromDrawTransition(false, false, true));
-        // 还没绘制：不算
-        assertFalse(EntryDrawPolicy.freshFromDrawTransition(true, true, false));
+    public void freshEvidenceNeedsCommitOrSyncSeqAdvancePastBaseline() {
+        // finishDrawing 事务提交（提交时配置严格匹配由调用方校验）算新帧
+        assertTrue(EntryDrawPolicy.freshEvidence(true, 7, 7));
+        assertTrue(EntryDrawPolicy.freshEvidence(true, -1, -1));
+        // mSyncSeqId 越过武装/接管基线算新帧；等于基线是旧帧，不算
+        assertTrue(EntryDrawPolicy.freshEvidence(false, 7, 8));
+        assertFalse(EntryDrawPolicy.freshEvidence(false, 7, 7));
+        assertFalse(EntryDrawPolicy.freshEvidence(false, 7, 6));
+        // 基线未知（武装时无主窗口）时当前 seq 可能是旧值，不算前进
+        assertFalse(EntryDrawPolicy.syncSeqAdvanced(-1, 0));
+        assertFalse(EntryDrawPolicy.freshEvidence(false, -1, 100));
+        assertTrue(EntryDrawPolicy.syncSeqAdvanced(0, 1));
+        assertFalse(EntryDrawPolicy.syncSeqAdvanced(0, 0));
     }
 }

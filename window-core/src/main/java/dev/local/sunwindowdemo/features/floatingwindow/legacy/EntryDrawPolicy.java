@@ -29,11 +29,18 @@ package dev.local.sunwindowdemo;
  * 弹跳次数、硬 relayout 次数都有封顶，不无限轮询。
  *
  * <p>同一套保险也用于旋转后（真机细节：横屏触发小窗、转回竖屏后右上角
- * 黑矩形）：旋转开始作废旧的新帧证据（freshDraw=false、needsFresh=true），
- * 旋转完成后再跑一轮本策略。逻辑画布尺寸不变、客户端配置又被映射回
- * 横屏时，旋转本身不会逼客户端 relayout，暂停中的 mini 必须靠焦点弹跳
- * 恢复，已恢复但 surface 黑着则靠硬 relayout 逼重绘；旋转进行中调用方
- * 以 suspended 传入，只等不动作。
+ * 黑矩形）：旋转武装作废旧的新帧证据并采样 mSyncSeqId 基线，迷你画布
+ * 与 display 朝向不一致时默认要求武装后的真实新帧（见
+ * RotationDrawPolicy.freshRequiredAtArm），就绪判定见 RotationDrawPolicy。
+ * 逻辑画布尺寸不变、客户端配置又被映射回横屏时，旋转本身不会逼客户端
+ * relayout，暂停中的 mini 必须靠焦点弹跳恢复，已恢复但 surface 黑着则
+ * 靠硬 relayout 逼重绘；旋转进行中调用方以 suspended 传入，只等不动作。
+ *
+ * <p>新帧证据只认两类（freshEvidence）：finishDrawing 事务真正提交
+ * （drawingTransaction 注册的 committed 回调，且提交时配置全量严格
+ * 匹配），或主窗口 mSyncSeqId 越过武装/接管基线且已绘制、配置严格
+ * 匹配。finishDrawing 调用本身（proceed 返回、事务未提交）不算——旧
+ * buffer 的 finishDrawing 同样会触发，上一轮就是这样把旧帧记成新帧的。
  */
 public final class EntryDrawPolicy {
     private EntryDrawPolicy() {}
@@ -112,13 +119,22 @@ public final class EntryDrawPolicy {
     }
 
     /**
-     * finishDrawing 钩子在 HyperOS 上可能不触发（或被 seq/配置门挡下），
-     * 不能把 freshDraw 的唯一来源押在它身上：接管后采样到主窗口未绘制
-     * （resize 使 draw state 复位）或主窗口换了对象，之后再采样到已绘制，
-     * 这次绘制必然发生在接管之后，可作为等价的新帧证据。
+     * mSyncSeqId 是否越过基线。基线未知（武装时主窗口不存在，-1）时
+     * 不算前进：当前 seq 可能是武装前的旧值，只能等事务提交证据。
+     * 调用方还须确认是同一主窗口对象，跨窗口的 seq 不可比。
      */
-    public static boolean freshFromDrawTransition(boolean sawUndrawn, boolean mainWindowChanged,
-            boolean drawnNow) {
-        return drawnNow && (sawUndrawn || mainWindowChanged);
+    public static boolean syncSeqAdvanced(int baselineSyncSeq, int currentSyncSeq) {
+        return baselineSyncSeq >= 0 && currentSyncSeq > baselineSyncSeq;
+    }
+
+    /**
+     * 武装/接管后的真实新帧证据：finishDrawing 事务已提交（调用方已在
+     * 提交回调里校验配置全量严格匹配），或 mSyncSeqId 已越过基线
+     * （调用方另行校验已绘制 + 配置严格匹配 + 同一主窗口）。
+     * 残留 isDrawn、未绘制→已绘制跃变、主窗口换对象都不再单独算证据。
+     */
+    public static boolean freshEvidence(boolean committedAfterArm,
+            int baselineSyncSeq, int currentSyncSeq) {
+        return committedAfterArm || syncSeqAdvanced(baselineSyncSeq, currentSyncSeq);
     }
 }

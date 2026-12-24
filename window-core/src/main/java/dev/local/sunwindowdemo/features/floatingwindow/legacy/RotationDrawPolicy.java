@@ -20,12 +20,15 @@ package dev.local.sunwindowdemo;
  * 有界复查，动作阶梯复用 EntryDrawPolicy（软 kick → 焦点弹跳 → 硬
  * relayout，阈值与封顶相同），只改就绪判定：
  * <ul>
- *   <li>首轮采样健康（几何对齐 + 已绘制 + 配置匹配 + 内容可见 +
- *       RESUMED）立即 READY，不发任何 kick——正常竖屏小窗旋转不闪烁、
- *       不抢焦点。逻辑画布不变时现有 buffer 本来就有效，强等新帧只会
- *       逼静态页面硬 relayout；
- *   <li>一旦采样到不健康（未 RESUMED 或未绘制），此后必须等到旋转后
- *       的真实新帧才算就绪：焦点弹跳把 activity 拉回 RESUMED 后，
+ *   <li>画布朝向与 display 朝向一致且首轮采样健康（几何对齐 + 已绘制 +
+ *       配置严格匹配 + 内容可见 + RESUMED）立即 READY，不发任何 kick——
+ *       正常同朝向旋转不闪烁、不抢焦点，静态页面不被逼硬 relayout；
+ *   <li>迷你画布朝向与 display 朝向不一致时（横屏游戏小窗转回竖屏正是
+ *       此例），武装即要求旋转后的真实新帧：残留 drawn/resumed/配置
+ *       全真也可能只是旋转前的旧 buffer，首轮 READY 是假阳性，软 kick/
+ *       焦点弹跳/硬 relayout 一次都不会执行，黑窗就挂在右上角；
+ *   <li>一旦采样到不健康（未 RESUMED 或未绘制），此后同样必须等到旋转
+ *       后的真实新帧才算就绪：焦点弹跳把 activity 拉回 RESUMED 后，
  *       残留 isDrawn 不能证明它按新方向画过，提前还焦点会再次暂停黑屏；
  *   <li>挂起（优先级/熄屏/旋转门控未结束）时 WAIT 且不消耗尝试次数，
  *       只受等待上限约束，避免旋转+锁屏把升级预算耗在不可见期间。
@@ -40,12 +43,15 @@ public final class RotationDrawPolicy {
     /**
      * @param geometryAligned placement 朝向、task bounds、display 尺寸、
      *                        geometryDirty 全部与当前 display 对齐
-     * @param freshRequired 本轮已采样到不健康（或入场尚未完成），就绪
-     *                      必须有旋转后的真实新帧
-     * @param freshDraw 旋转后是否已发生真实绘制（finishDrawing/绘制跃变）
-     * @param configMatches 主窗口 reported 配置的 mode/bounds 与逻辑画布
-     *                      匹配（旋转项由调用方放宽：画布不变时 reported
-     *                      rotation 滞后不等于黑屏）
+     * @param freshRequired 武装时朝向不一致/入场未完成，或本轮已采样到
+     *                      不健康，就绪必须有旋转后的真实新帧
+     * @param freshDraw 武装后是否已有真实新帧证据（finishDrawing 事务
+     *                  提交，或 mSyncSeqId 越过武装基线，见 EntryDrawPolicy）
+     * @param configMatches 主窗口配置全量严格匹配（上游
+     *                      coverConfigurationMatches：reported/live 的
+     *                      rotation、density、orientation、screenDp、
+     *                      appBounds、resolved bounds 包含关系全查，
+     *                      不放宽 rotation）
      * @param contentVisible 主窗口可见且 surface 未隐藏、opacity 非零、
      *                       未被旋转遮罩盖住
      * @param waits 已 WAIT 的次数（不计入 attempt）
@@ -82,6 +88,18 @@ public final class RotationDrawPolicy {
                         + f.hardKicks * EntryDrawPolicy.HARD_RELAYOUT_GAP)
             return EntryDrawPolicy.Action.HARD_RELAYOUT;
         return EntryDrawPolicy.Action.KICK;
+    }
+
+    /**
+     * 武装时是否默认要求旋转后的真实新帧。入场尚未完成保留其要求；
+     * 迷你画布朝向与 display 朝向不一致时无条件要求——这正是横屏触发
+     * 小窗、转回竖屏黑屏的形态，残留 drawn/resumed 不能证明新方向画过。
+     * 朝向一致时不要求，静态页面旋转不闪烁、不被逼硬 relayout。
+     * 调用方每轮采样都可再 OR 一次（形态中途变迷你同样置位）。
+     */
+    public static boolean freshRequiredAtArm(boolean entryNeedsFreshDraw, boolean mini,
+            boolean canvasLandscape, boolean displayLandscape) {
+        return entryNeedsFreshDraw || mini && canvasLandscape != displayLandscape;
     }
 
     /**
