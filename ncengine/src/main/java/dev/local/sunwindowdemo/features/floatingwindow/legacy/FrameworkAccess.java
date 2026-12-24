@@ -12,6 +12,10 @@ final class FrameworkAccess {
     final int invisibleFlag,noAnimationFlag;
     final Method systemReady, prepare, changed, freeform, lookup, focused, recentVisible, systemBars;
     final Method requestTransition,finishLayers;
+    final Method recordSnapshot;
+    // Optional: some frameworks capture only through recordSnapshot. Absence
+    // keeps the recordSnapshot guard, which is the path that persists.
+    final Method createSnapshot;
     private Method playingTransition,freezerLeash;
     private Field surfaceFreezer;
     Method overlayVisibilityChanged;
@@ -89,7 +93,14 @@ final class FrameworkAccess {
         method(task,"updateSurfaceSize",SurfaceControl.Transaction.class);
         method(task,"isVisibleRequested");
         method(android.app.ActivityOptions.class,"setLaunchTaskId",int.class);
-        Class<?> snapshot=field(wms,"mTaskSnapshotController").getType();method(snapshot,"recordSnapshot",task);
+        Class<?> snapshot=field(wms,"mTaskSnapshotController").getType();
+        recordSnapshot=method(snapshot,"recordSnapshot",task);
+        Method create=null;
+        try{
+            Method candidate=method(snapshot,"createSnapshot",task);
+            if("TaskSnapshot".equals(candidate.getReturnType().getSimpleName()))create=candidate;
+        }catch(ReflectiveOperationException ignored){}
+        createSnapshot=create;
         method(task,"setFocusable",boolean.class);method(task,"isFocusable");
         method(activity,"moveFocusableActivityToTop",String.class);
         method(dc,"setFocusedApp",activity);method(wms,"updateFocusedWindowLocked",int.class,boolean.class);

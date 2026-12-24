@@ -10,8 +10,7 @@ import java.lang.reflect.Method
  * 强引用持有可撤销 Hook；安装与 reset 串行，generation 单调递增。
  * [beginInstallation] 支持局部适配器成组安装和失败回滚。
  *
- * HookNotificationAction 的四处 DSL Hook 同样登记返回的 Unhook。
- * 视图上已绑定的监听器由原生视图生命周期持有，reset 不会重建现有通知行。
+ * HookNotificationAction 的通知点击 Hook 同样成组登记，reset 统一撤销。
  */
 object HookRegistry {
     private const val TAG = "HookRegistry"

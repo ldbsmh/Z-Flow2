@@ -73,4 +73,28 @@ public class WindowHistoryTest {
         history.windowed(entry(99));
         assertFalse("无 entry 时的观察不生效", history.observeFullscreen(99, true, 10000));
     }
+
+    @Test
+    public void backgroundSnapshotRefreshClaimedOncePerEntry() {
+        WindowHistory history = new WindowHistory();
+        assertFalse("无 entry 不能抢占", history.claimBackgroundSnapshotRefresh(7));
+        history.windowed(entry(7));
+        assertTrue("第一次抢占成功", history.claimBackgroundSnapshotRefresh(7));
+        assertFalse("同一条目只刷新一次", history.claimBackgroundSnapshotRefresh(7));
+        // 刷新失败归还后可重试。
+        history.releaseBackgroundSnapshotRefresh(7);
+        assertTrue("归还后可再抢占", history.claimBackgroundSnapshotRefresh(7));
+        // 重新托管（新一轮小窗）后重新获得刷新机会。
+        history.windowed(entry(7));
+        assertTrue("重新 windowed 后可再刷新", history.claimBackgroundSnapshotRefresh(7));
+        // 条目删除后标记随之清除，taskId 复用不继承。
+        history.removed(7);
+        assertFalse("删除后无 entry", history.claimBackgroundSnapshotRefresh(7));
+        history.windowed(entry(7));
+        assertTrue("复用 id 重新获得机会", history.claimBackgroundSnapshotRefresh(7));
+        // 前台全屏释放同样清标记。
+        assertTrue(history.fullscreenReady(7, false, true, true, true, false));
+        history.windowed(entry(7));
+        assertTrue("释放后重新获得机会", history.claimBackgroundSnapshotRefresh(7));
+    }
 }

@@ -391,10 +391,14 @@ def check_session(symbols, sources, errors):
         errors.append("Session: read-only state() accessor required")
     for source in sources:
         if "io.relimus.zflow.xposed.hook.HookNotificationAction" in source.names:
-            installs=len(re.findall(r"\.\s*createHooks\s*\{",source.code))
-            tracked=len(re.findall(r"\.\s*forEach\s*\(\s*HookRegistry\s*::\s*register\s*\)",source.code))
-            if installs!=4 or tracked!=installs:
-                errors.append("HookNotificationAction: all four DSL installations must register their Unhook handles")
+            # 通知点击改道（上游同步）：主路径合成 lambda 对 + Lineage 路径，
+            # 两组安装都必须走 HookRegistry 成组安装（reset 时统一撤销），
+            # 不得绕过 scope 直接 hook。
+            scopes=len(re.findall(r"HookRegistry\s*\.\s*beginInstallation\s*\(",source.code))
+            scoped_hooks=len(re.findall(r"\bscope\s*\.\s*hookMethod\s*\(",source.code))
+            direct=len(re.findall(r"XposedBridge\s*\.\s*hook|findAndHookMethod",source.code))
+            if scopes<2 or scoped_hooks<3 or direct:
+                errors.append("HookNotificationAction: notification click hooks must install via HookRegistry scopes")
         if source.module != "ncengine":
             continue
         code = source.code

@@ -2103,19 +2103,41 @@ final class WindowEngine {
             boolean ours=owns(task);
             Object win=a.call(task,"getTopVisibleAppMainWindow");
             boolean focused=a.focused.invoke(root)==task;
-            boolean ready=!ours&&focused&&a.integer(task,"getWindowingMode")==1&&a.bool(task,"isVisibleRequested")&&!a.animating(task)
-                &&win!=null&&a.bool(win,"isDrawn")&&a.bool(win,"isVisible");
-            if(ready){
+            int mode=a.integer(task,"getWindowingMode");
+            boolean animating=a.animating(task);
+            boolean drawn=win!=null&&a.bool(win,"isDrawn");
+            boolean ready=!ours&&focused&&mode==1&&a.bool(task,"isVisibleRequested")&&!animating
+                &&drawn&&a.bool(win,"isVisible");
+            boolean backgroundReady=false;
+            if(win!=null&&(ready||!ours&&mode==1&&!animating&&drawn)){
                 Configuration reported=(Configuration)a.call(a.field(win,"mLastReportedConfiguration"),"getMergedConfiguration");
                 Rect expected=(Rect)a.call(task,"getBounds");Rect actual=(Rect)a.call(a.field(reported,"windowConfiguration"),"getBounds");
                 Rect frame=(Rect)a.call(win,"getFrame");
                 // Letterboxed fullscreen apps may have a smaller app frame. Require the
                 // client to report fullscreen mode and its frame to fit the actual task.
                 Object reportedWindow=a.field(reported,"windowConfiguration");
-                ready=a.integer(reportedWindow,"getWindowingMode")==1&&!frame.isEmpty()
+                boolean reportedFullscreen=a.integer(reportedWindow,"getWindowingMode")==1;
+                if(ready)ready=reportedFullscreen&&!frame.isEmpty()
                     &&expected.contains(frame)&&!actual.isEmpty();
+                // 后台关闭（贴边拖到底部）的任务不会聚焦，原来的前台刷新永远等不到；
+                // 客户端已按恢复后的全屏 bounds 重报且已绘制时，允许后台刷新一次，
+                // 否则卡片一直用进入小窗前的旧快照。严格等宽高挡住小窗逻辑画布，
+                // 横竖屏只是宽高互换，判定不变。不释放历史条目：hideRecents 仍等前台全屏。
+                else backgroundReady=reportedFullscreen&&SnapshotPolicy.backgroundRefreshReady(
+                    new SnapshotPolicy.Refresh(ours,mode,animating,drawn,
+                        expected.width(),expected.height(),actual.width(),actual.height(),
+                        frame.width(),frame.height()));
             }
-            if(!history.observeFullscreen(e.taskId(),ready,SystemClock.elapsedRealtime()))continue;
+            if(!history.observeFullscreen(e.taskId(),ready||backgroundReady,SystemClock.elapsedRealtime()))continue;
+            if(!ready){
+                if(history.claimBackgroundSnapshotRefresh(e.taskId())){
+                    try{a.call(a.field(wms,"mTaskSnapshotController"),"recordSnapshot",new Class<?>[]{a.task},task);
+                        log.accept("SNAPSHOT_BACKGROUND_REFRESHED task="+e.taskId());}
+                    catch(Exception ex){history.releaseBackgroundSnapshotRefresh(e.taskId());
+                        log.accept("SNAPSHOT_REFRESH_FAILED task="+e.taskId()+" "+FrameworkAccess.reason(ex));}
+                }
+                continue;
+            }
             try{a.call(a.field(wms,"mTaskSnapshotController"),"recordSnapshot",new Class<?>[]{a.task},task);}
             catch(Exception ex){log.accept("SNAPSHOT_REFRESH_FAILED task="+e.taskId()+" "+FrameworkAccess.reason(ex));}
             if(history.fullscreenReady(e.taskId(),false,true,true,true,false)){
@@ -2133,6 +2155,21 @@ final class WindowEngine {
     private void notifyRecents(){
         try{synchronized(lock){a.call(a.field(atm,"mTaskChangeNotificationController"),"notifyTaskStackChanged");}}
         catch(Exception e){log.accept("RECENTS_REFRESH_FAILED "+FrameworkAccess.reason(e));}
+    }
+    /**
+     * 原生快照捕获守卫（recordSnapshot/createSnapshot Hook 调用）。
+     * 会话存续期间任务几何是逻辑画布 + mini scale/crop（贴边时还在屏幕外），
+     * 捕获到的快照在任务恢复全屏后会让多任务卡片只显示上半部分。后台关闭
+     * 时 moveTaskToBack 先于 bounds 恢复触发捕获，此时 owns() 因 restoring
+     * 返回 false，必须按会话是否存在判断。sessions 是不可变快照列表，
+     * 这里不取 lock，避免在 WM 锁内重入。
+     */
+    boolean suppressSnapshotCapture(Object task){
+        Session s=sessionFor(task);
+        if(!SnapshotPolicy.suppressCapture(s!=null))return false;
+        log.accept("SNAPSHOT_CAPTURE_SUPPRESSED task="+s.taskId+" frame="+s.state().frame()
+            +" restoring="+s.state().restoring()+" edgeHidden="+s.edgeHidden);
+        return true;
     }
     boolean hideRecent(Object task){
         if(!hideRecents)return false;

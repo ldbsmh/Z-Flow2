@@ -20,8 +20,8 @@ import io.relimus.zflow.R
 import io.relimus.zflow.app.ZFlow
 import io.relimus.zflow.databinding.FragmentHomeBinding
 import io.relimus.zflow.ui.permission.PermissionActivity
-import io.relimus.zflow.xposed.hook.utils.HookTest
 import io.relimus.zflow.service.KeepAliveService
+import io.relimus.zflow.utils.ModuleStatus
 import io.relimus.zflow.utils.PermissionUtils
 import io.relimus.zflow.utils.cast
 
@@ -33,6 +33,7 @@ class HomeFragment : Fragment(), View.OnClickListener {
 
     private lateinit var accessibilityRFAR: ActivityResultLauncher<Intent>
     private lateinit var sp: SharedPreferences
+    private var moduleState: ModuleStatus.State = ModuleStatus.State.CHECKING
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?,
@@ -47,7 +48,7 @@ class HomeFragment : Fragment(), View.OnClickListener {
         super.onViewCreated(view, savedInstanceState)
 
         sp = requireContext().getSharedPreferences(ZFlow.APP_SETTINGS_NAME, Context.MODE_PRIVATE)
-        checkXposedPermission()
+        refreshModuleStatus()
         checkAccessibilityPermission()
         renderDeviceInfo()
         accessibilityRFAR = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -62,6 +63,9 @@ class HomeFragment : Fragment(), View.OnClickListener {
     override fun onResume() {
         super.onResume()
 
+        // 从 LSPosed 启用模块/重启引擎后回来必须复查，旧实现只在
+        // onViewCreated 查一次自 hook，状态永远停在首次结果。
+        refreshModuleStatus()
         checkAccessibilityPermission()
     }
 
@@ -108,12 +112,47 @@ class HomeFragment : Fragment(), View.OnClickListener {
         }
     }
     
-    private fun checkXposedPermission() {
-        val isActive = HookTest.checkXposed()
-        if (isActive) {
-            binding.infoXposedBg.setBackgroundColor(ContextCompat.getColor(requireContext(), R.color.success_color))
-            binding.imageViewXposedService.setImageDrawable(AppCompatResources.getDrawable(requireContext(), R.drawable.ic_done))
-            binding.textViewXposedServiceInfo.text = getString(R.string.xposed_start_short)
+    /**
+     * 多信号判定（引擎探活为主、自注入为辅，见 ModuleStatus），
+     * 异步回调回主线程渲染；视图已销毁时丢弃结果。
+     */
+    private fun refreshModuleStatus() {
+        ModuleStatus.check(requireContext()) { state ->
+            if (_binding == null) return@check
+            moduleState = state
+            renderModuleStatus(state)
+        }
+    }
+
+    private fun renderModuleStatus(state: ModuleStatus.State) {
+        val (colorRes, iconRes, textRes) = when (state) {
+            ModuleStatus.State.ENGINE_CONNECTED -> Triple(
+                R.color.success_color, R.drawable.ic_done,
+                R.string.module_status_engine_connected,
+            )
+            ModuleStatus.State.ENGINE_NOT_READY -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.module_status_engine_not_ready,
+            )
+            ModuleStatus.State.XPOSED_ACTIVE -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.module_status_xposed_active_engine_offline,
+            )
+            ModuleStatus.State.CHECKING -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.module_status_checking,
+            )
+            ModuleStatus.State.INACTIVE -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.xposed_no_start,
+            )
+        }
+        binding.infoXposedBg.setBackgroundColor(ContextCompat.getColor(requireContext(), colorRes))
+        binding.imageViewXposedService.setImageDrawable(
+            AppCompatResources.getDrawable(requireContext(), iconRes)
+        )
+        binding.textViewXposedServiceInfo.text = getString(textRes)
+        if (state == ModuleStatus.State.ENGINE_CONNECTED) {
             binding.textViewXposedServiceInfo.requestFocus()
         }
     }
@@ -126,13 +165,29 @@ class HomeFragment : Fragment(), View.OnClickListener {
     override fun onClick(v: View) {
         when(v.id) {
             R.id.materialCardView_xposed_info -> {
-                if (HookTest.checkXposed()) {
-                    Snackbar.make(binding.root, getString(R.string.xposed_start), Snackbar.LENGTH_SHORT).show()
-                } else {
-                    MaterialAlertDialogBuilder(requireContext()).apply {
-                        setTitle(getString(R.string.warn))
-                        setMessage(getString(R.string.try_to_init_xposed))
-                        create().show()
+                when (moduleState) {
+                    ModuleStatus.State.ENGINE_CONNECTED ->
+                        Snackbar.make(
+                            binding.root,
+                            getString(R.string.module_status_engine_connected),
+                            Snackbar.LENGTH_SHORT,
+                        ).show()
+                    ModuleStatus.State.CHECKING ->
+                        Snackbar.make(
+                            binding.root,
+                            getString(R.string.module_status_checking),
+                            Snackbar.LENGTH_SHORT,
+                        ).show()
+                    // 引擎未就绪 / 已激活但引擎未连 / 未检测到激活：
+                    // 都指向同一件事——确认 LSPosed 勾选系统框架并重启，
+                    // 同时触发一次复查，点击本身也能刷新状态。
+                    else -> {
+                        refreshModuleStatus()
+                        MaterialAlertDialogBuilder(requireContext()).apply {
+                            setTitle(getString(R.string.warn))
+                            setMessage(getString(R.string.try_to_init_xposed))
+                            create().show()
+                        }
                     }
                 }
             }
