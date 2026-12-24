@@ -173,6 +173,9 @@ internal class RadialGestureController(
         host.radialHookTarget = hookTarget
         host.radialGate.reset()
 
+        // DOWN 本应只有一根手指；多指事件不 arm，避免拿 index 0 的坐标猜触发区。
+        if (event.pointerCount > 1) return
+
         val safeContext = context
         if (safeContext == null) {
             RadialTrace.log("down: no context raw=(${event.rawX.toInt()},${event.rawY.toInt()})")
@@ -328,6 +331,18 @@ internal class RadialGestureController(
 
     /** @return true 表示事件已被轮盘消费，调用方应立即返回。 */
     internal fun handleRadialMove(context: Context?, event: MotionEvent): Boolean {
+        /*
+         * 多指 MOVE 的 raw 坐标属于 index 0，主指针一抬就会跳到另一根手指上。
+         * 输入层通常已在 POINTER_DOWN/UP 时作废整条序列，这里再兜一层：
+         * 取消轮盘（不提交）并把事件放行，绝不拿跳变后的坐标判选中。
+         */
+        if (event.pointerCount > 1) {
+            if (host.radialGate.isActive || RadialMenuController.isShowing) {
+                RadialTrace.log("move: multi-pointer pointers=${event.pointerCount}, cancel radial")
+                cancelRadialGesture(immediate = true)
+            }
+            return false
+        }
         if (RadialMenuController.isShowing) {
             /*
              * 悬浮窗可能来自上一轮没正常收尾的手势（UP 丢失）。
@@ -367,22 +382,15 @@ internal class RadialGestureController(
         val corner = host.radialGate.corner ?: return false
 
         /*
-         * 确认是轮盘手势了，现在把输入从桌面窗口手里抢过来。
+         * 先 reveal、成功后再抢输入（pilfer），顺序不能反。
          *
-         * 放在这里而不是 DOWN：抢输入会让桌面收到 CANCEL，等于把触发区里的
-         * 「普通点击」一起废掉（底部是 Dock，会很痛）。等位移已经证明这是上滑，
-         * 再抢就不会误伤点击，而桌面此时最多只是跟着挪了几个像素。
+         * pilfer 会让桌面窗口收到 ACTION_CANCEL 且无法撤销；以前先 pilfer 再
+         * reveal，reveal 一旦失败（名单为空 / Provider 拒绝 / 悬浮窗挂不上），
+         * 桌面手势已经被取消、轮盘又没出来，用户这次上滑彻底落空，
+         * 后续 MOVE/UP 放行给一个已经收到 CANCEL 的窗口也救不回来。
+         * reveal 是同步跑在本条 MOVE 回调里的，期间不会有别的输入事件插队，
+         * 等它成功再 pilfer 不会让桌面多跑一段手势。
          */
-        if (!host.radialPilferedThisGesture) {
-            host.radialPilferedThisGesture = true
-            // SparseArray 以 displayId 为下标取 InputResource，取错就找不到 monitor。
-            val displayId = runCatching { safeContext.display?.displayId }
-                .getOrNull() ?: Display.DEFAULT_DISPLAY
-            val pilfered = runCatching { InputPilfer.pilfer(host.radialHookTarget, displayId) }
-                .getOrDefault(false)
-            RadialTrace.log("pilfer=${if (pilfered) "ok" else "unavailable"} display=$displayId")
-        }
-
         val revealStartedAt = SystemClock.uptimeMillis()
         val shown = runCatching {
             RadialMenuController.reveal(
@@ -410,13 +418,44 @@ internal class RadialGestureController(
         }
 
         if (!shown) {
-            // 没有收藏应用 / Provider 拒绝：本次手势不再尝试，退回原本行为。
+            /*
+             * 没有收藏应用 / Provider 拒绝 / 悬浮窗挂不上：本次手势不再尝试，
+             * 退回原本行为。此时还没 pilfer，桌面手势完好，放行后续事件即可。
+             * 看门狗必须 disarm：gate 已 reset，它再触发也只是空转，
+             * 但留着它会在下一条手势 arm 之前误清新状态的时序上埋雷。
+             * reveal 中途抛异常时窗口可能已经挂上（isShowing），一并摘掉，
+             * 不能留一个没有 gate 喂坐标的悬浮窗在屏幕上。
+             */
             val reason = RadialMenuController.lastFailureReason
             RadialTrace.log("reveal abort: $reason")
             maybeExplainRadialFailure(safeContext, reason)
+            if (RadialMenuController.isShowing) {
+                RadialMenuController.dismiss(immediate = true)
+            }
             host.radialGate.reset()
-                return false
+            host.radialPilferedThisGesture = false
+            disarmRadialWatchdog()
+            return false
         }
+
+        /*
+         * 轮盘已经出来了，现在把输入从桌面窗口手里抢过来。
+         *
+         * 放在这里而不是 DOWN：抢输入会让桌面收到 CANCEL，等于把触发区里的
+         * 「普通点击」一起废掉（底部是 Dock，会很痛）。等位移已经证明这是上滑、
+         * 且轮盘确实展开了，再抢就不会误伤点击，桌面此时最多只是跟着挪了几个像素。
+         * pilfer 不可用也不关轮盘：坐标仍由输入 Hook 推入，只是桌面可能同时收到事件。
+         */
+        if (!host.radialPilferedThisGesture) {
+            host.radialPilferedThisGesture = true
+            // SparseArray 以 displayId 为下标取 InputResource，取错就找不到 monitor。
+            val displayId = runCatching { safeContext.display?.displayId }
+                .getOrNull() ?: Display.DEFAULT_DISPLAY
+            val pilfered = runCatching { InputPilfer.pilfer(host.radialHookTarget, displayId) }
+                .getOrDefault(false)
+            RadialTrace.log("pilfer=${if (pilfered) "ok" else "unavailable"} display=$displayId")
+        }
+
         host.radialGate.markRevealed()
         host.radialUsedThisGesture = true
         // 状态切到 REVEALED，看门狗改用更宽松的「展开后」超时。
@@ -447,13 +486,22 @@ internal class RadialGestureController(
      * 完全不知道是没配置还是功能坏了。每个进程只提示一次。
      */
     private fun maybeExplainRadialFailure(context: Context, reason: String?) {
-        if (reason == null || !reason.startsWith("empty_favorites")) return
+        if (reason == null) return
+        val message = when {
+            reason.startsWith("empty_favorites") ->
+                "轮盘里还没有应用：请先在 Z-Flow 里添加「小窗收藏应用」"
+            // Provider 失败时不再退到最近任务（会打开用户没配置过的应用），
+            // 轮盘干脆不展开；不说一声的话用户只会看到「上滑没反应」。
+            reason.startsWith("provider_") ->
+                "轮盘名单读取失败，请稍后再试"
+            else -> return
+        }
         if (host.radialEmptyToastShown) return
         host.radialEmptyToastShown = true
         runCatching {
             android.widget.Toast.makeText(
                 context,
-                "轮盘里还没有应用：请先在 Z-Flow 里添加「小窗收藏应用」",
+                message,
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }.onFailure {
@@ -502,6 +550,22 @@ internal class RadialGestureController(
         }.onFailure {
             XLog.e("$DEBUG_TAG radial launch failed", it)
         }
+    }
+
+    /**
+     * 取消本轮轮盘（多指 / ACTION_CANCEL）：摘窗、不提交选中项、停看门狗。
+     *
+     * 与 [clearRadialState] 的区别：不清 radialUsedThisGesture。
+     * handleGestureEnd 靠它判断「这条手势归轮盘管过」，从而跳过提示框的
+     * 小窗启动路径；取消时把它清掉，已取消的手势反而可能被提示框路径启动。
+     * gate 用 finish() 而不是 reset()：终态 DONE 能挡住迟到的 commitRadialSelection
+     * 再把选中项启动一次（dismiss 已清空条目，双保险）。
+     */
+    internal fun cancelRadialGesture(immediate: Boolean = true) {
+        RadialMenuController.dismiss(immediate = immediate)
+        host.radialGate.finish()
+        host.radialPilferedThisGesture = false
+        disarmRadialWatchdog()
     }
 
     /** 清理轮盘运行态（新手势、异常恢复都走这里）。 */

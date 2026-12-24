@@ -49,7 +49,8 @@ final class WindowContinuation {
             }
         }
     }
-    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log){
+    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log,
+            List<XposedInterface.HookHandle> rollback){
         List<XposedInterface.HookHandle> hooks=new ArrayList<>();
         try{
             Class<?> fragment=Class.forName("com.android.server.wm.TaskFragment",false,a.task.getClassLoader());
@@ -73,6 +74,9 @@ final class WindowContinuation {
             }));
             // Callers may already contain ART-inlined visibility checks.
             module.deoptimize(a.method(a.activity,"updateAndCheckVisibility",boolean.class,boolean.class));
+            // 成功后把句柄交给外层回滚列表：外层后续安装失败时一并撤销，
+            // 不能留下一组指向已禁用引擎的 Hook。
+            rollback.addAll(hooks);
             engine.continuationReady();log.accept("EDGE_CONTINUATION_READY hooks="+hooks.size());
         }catch(Throwable failure){
             for(var hook:hooks)try{hook.unhook();}catch(Throwable ignored){}

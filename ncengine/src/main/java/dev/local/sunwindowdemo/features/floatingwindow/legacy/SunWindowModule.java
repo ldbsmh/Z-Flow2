@@ -43,11 +43,17 @@ public final class SunWindowModule extends XposedModule {
     }
     private void installBackend(SystemServerStartingParam p){
         List<XposedInterface.HookHandle> handles = new ArrayList<>();
+        WindowEngine[] engineRef = new WindowEngine[1];
         try {
             FrameworkAccess a = new FrameworkAccess(p.getClassLoader());
             WindowEngine engine = new WindowEngine(a, this::note);
-            engine.installCleanupGuard(this, p.getClassLoader());
-            WindowContinuation.install(this,a,engine,this::note);
+            engineRef[0] = engine;
+            // 所有子安装的句柄都进同一回滚列表：后续任一步失败，
+            // 已装 Hook 全部撤销，不留指向禁用引擎的半成品。
+            XposedInterface.HookHandle cleanupHandle =
+                engine.installCleanupGuard(this, p.getClassLoader());
+            if (cleanupHandle != null) handles.add(cleanupHandle);
+            WindowContinuation.install(this,a,engine,this::note,handles);
             handles.add(hook(a.systemReady).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object result = chain.proceed(); note("WMS_READY_SEEN"); engine.attach(chain.getThisObject()); return result;
             }));
@@ -256,7 +262,7 @@ public final class SunWindowModule extends XposedModule {
                     engine.trace.resumed(token);engine.appResumed(token);return result;
                 }));
             }catch(Exception e){note("ACTIVITY_RESUME_OBSERVER_UNAVAILABLE "+FrameworkAccess.reason(e));}
-            ShareWindow.install(this,a,engine,this::note);
+            ShareWindow.install(this,a,engine,this::note,handles);
             // Target Android 17 signature, checked against the connected device's
             // services.jar. Configure related tasks before handleStartResult requests Shell playback; preserve flags.
             Class<?> starter=Class.forName("com.android.server.wm.ActivityStarter",false,p.getClassLoader());
@@ -310,6 +316,8 @@ public final class SunWindowModule extends XposedModule {
             note("HOOKS_READY count="+handles.size()+" version="+BuildConfig.MODULE_VERSION_NAME+"; system scopes only");
         } catch (Throwable e) {
             for (XposedInterface.HookHandle h : handles) try { h.unhook(); } catch (Throwable ignored) { }
+            // 引擎侧就绪标记一并清掉，避免半装状态被后续路径当可用。
+            if (engineRef[0] != null) try { engineRef[0].rollbackInstall(); } catch (Throwable ignored) { }
             note("DISABLED signature-preflight " + FrameworkAccess.reason(e));
         }
     }

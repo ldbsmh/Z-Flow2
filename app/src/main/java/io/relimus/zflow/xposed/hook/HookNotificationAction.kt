@@ -33,19 +33,35 @@ object HookNotificationAction {
 
     fun init(): Unit = synchronized(HookRegistry) {
         if (inited && hookGeneration == HookRegistry.generation) return
-        hookGeneration = HookRegistry.generation
+        if (hookGeneration != HookRegistry.generation) {
+            // 新代次：旧 Hook 已被 HookRegistry.reset() 全部撤销，四处都要重装。
+            hookGeneration = HookRegistry.generation
+            installedParts.clear()
+        }
         inited = false
 
-        runCatching { hookShouldShowBubbleButton() }
-            .onFailure { XLog.e("$TAG shouldShowBubbleButton hook failed", it) }
-        runCatching { hookApplyBubbleAction() }
-            .onFailure { XLog.e("$TAG applyBubbleAction hook failed", it) }
-        runCatching { hookExpandStackAndSelectBubble() }
-            .onFailure { XLog.e("$TAG expandStack hook failed", it) }
-        runCatching { hookOnUserChangedBubble() }
-            .onFailure { XLog.e("$TAG onUserChanged hook failed", it) }
+        // 逐处记录成功：同代次重试只补装失败的那几处，已装的不重复挂，
+        // 否则 expandStack 等回调会重复触发（一次点击发两次广播）。
+        // 全部成功才标记 inited；任一失败保持 false，允许同代次重试。
+        inited = installPart("shouldShowBubbleButton") { hookShouldShowBubbleButton() } and
+            installPart("applyBubbleAction") { hookApplyBubbleAction() } and
+            installPart("expandStackAndSelectBubble") { hookExpandStackAndSelectBubble() } and
+            installPart("onUserChangedBubble") { hookOnUserChangedBubble() }
+        if (!inited) {
+            XLog.e("$TAG init incomplete, installed=$installedParts; will retry on next dispatch")
+        }
+    }
 
-        inited = true
+    /** 本代次已成功安装的子 Hook 名；失败的不入表，重试时只补装它们。 */
+    private val installedParts = mutableSetOf<String>()
+
+    private fun installPart(name: String, install: () -> Boolean): Boolean {
+        if (name in installedParts) return true
+        val ok = runCatching { install() }
+            .onFailure { XLog.e("$TAG $name hook failed", it) }
+            .getOrDefault(false)
+        if (ok) installedParts.add(name)
+        return ok
     }
 
     /** 被我们接管过点击的按钮。通知行复用时必须清理，否则旧监听会打开旧应用。 */
@@ -58,11 +74,11 @@ object HookNotificationAction {
     /**
      * 强制被勾选应用的通知显示气泡（实际用作“打开小窗”）按钮。
      */
-    private fun hookShouldShowBubbleButton() = synchronized(HookRegistry) {
+    private fun hookShouldShowBubbleButton(): Boolean = synchronized(HookRegistry) {
         val clazz = loadClass(
             "com.android.systemui.statusbar.notification.row.NotificationContentView"
         )
-        MethodFinder.fromClass(clazz)
+        val hooks = MethodFinder.fromClass(clazz)
             .filterByName("shouldShowBubbleButton")
             .filterEmptyParam()
             .toList()
@@ -80,15 +96,17 @@ object HookNotificationAction {
                         param.result = true
                     }
                 }
-            }?.forEach(HookRegistry::register)
+            }
+        hooks?.forEach(HookRegistry::register)
+        !hooks.isNullOrEmpty()
     }
 
     /**
      * 拦截气泡展开点击 → 打开小窗。
      */
-    private fun hookExpandStackAndSelectBubble() = synchronized(HookRegistry) {
+    private fun hookExpandStackAndSelectBubble(): Boolean = synchronized(HookRegistry) {
         val clazz = loadClass("com.android.systemui.wmshell.BubblesManager")
-        MethodFinder.fromClass(clazz)
+        val hooks = MethodFinder.fromClass(clazz)
             .filterByName("expandStackAndSelectBubble")
             .filterByParamCount(1)
             .toList()
@@ -106,15 +124,17 @@ object HookNotificationAction {
                         param.result = null
                     }
                 }
-            }?.forEach(HookRegistry::register)
+            }
+        hooks?.forEach(HookRegistry::register)
+        !hooks.isNullOrEmpty()
     }
 
     /**
      * 用户在通知上切换气泡时，若为勾选应用则改为打开小窗。
      */
-    private fun hookOnUserChangedBubble() = synchronized(HookRegistry) {
+    private fun hookOnUserChangedBubble(): Boolean = synchronized(HookRegistry) {
         val clazz = loadClass("com.android.systemui.wmshell.BubblesManager")
-        MethodFinder.fromClass(clazz)
+        val hooks = MethodFinder.fromClass(clazz)
             .filterByName("onUserChangedBubble")
             .filterByParamCount(2)
             .toList()
@@ -134,7 +154,9 @@ object HookNotificationAction {
                         param.result = null
                     }
                 }
-            }?.forEach(HookRegistry::register)
+            }
+        hooks?.forEach(HookRegistry::register)
+        !hooks.isNullOrEmpty()
     }
 
     // ==================== 图标替换（反编译确认真实 Hook 点） ====================
@@ -146,11 +168,11 @@ object HookNotificationAction {
      * 这里在 after 里把图标换成 Z-Flow 的“小窗”图标（ic_popup_freeform），
      * 与桌面长按图标以小窗打开一致。
      */
-    private fun hookApplyBubbleAction() = synchronized(HookRegistry) {
+    private fun hookApplyBubbleAction(): Boolean = synchronized(HookRegistry) {
         val clazz = loadClass(
             "com.android.systemui.statusbar.notification.row.NotificationContentView"
         )
-        MethodFinder.fromClass(clazz)
+        val hooks = MethodFinder.fromClass(clazz)
             .filterByName("applyBubbleAction")
             .toList()
             .takeIf { it.isNotEmpty() }
@@ -188,7 +210,9 @@ object HookNotificationAction {
                         touchedButtons.add(imageView)
                     }.onFailure { XLog.e("$TAG bind freeform action failed", it) }
                 }
-            }?.forEach(HookRegistry::register)
+            }
+        hooks?.forEach(HookRegistry::register)
+        !hooks.isNullOrEmpty()
     }
 
     /**

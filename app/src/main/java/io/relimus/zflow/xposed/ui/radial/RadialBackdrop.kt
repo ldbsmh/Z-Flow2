@@ -50,7 +50,19 @@ internal object RadialBackdrop {
     private var targetRef: WeakReference<View>? = null
     private var appliedAt = 0L
 
-    private val expiry = Runnable { clear("expired") }
+    /**
+     * 模糊的代次令牌。
+     *
+     * 退场动画期间开新轮盘时，旧 View 的 detach 往往比新轮盘 apply 模糊更晚到达；
+     * 旧 View 若无条件 clear，就会把新轮盘刚挂上的模糊摘掉（新轮盘还在，
+     * 桌面却突然变清晰）。因此每次 apply 发一个新令牌，clear 必须带令牌且
+     * 与当前代次一致才生效；过期令牌的 clear 直接忽略。
+     */
+    private var nextGeneration = 0L
+    private var appliedGeneration = 0L
+    private var expiryGeneration = 0L
+
+    private val expiry = Runnable { clear("expired", expiryGeneration) }
 
     /**
      * 给桌面加高斯模糊。
@@ -61,51 +73,76 @@ internal object RadialBackdrop {
      * 桌面明明在前台却一次也没糊过。反过来误判的代价几乎为零：
      * 不可见窗口不参与合成，effect 不会真的被渲染。
      *
-     * @return true 表示模糊已经挂到视图上；false 表示没挂成 —— 此时桌面保持清晰，
-     *         和轮盘里的图标一眼就能区分（以前会退到重压暗把失败盖住）。
+     * @return 本次 apply 的代次令牌，调用方保存后在退出时带令牌 [clear]；
+     *         模糊没挂成（SDK 太旧 / 没有根视图等）也发新令牌——旧代次的
+     *         detach 之后再来 clear 会被判过期，不会误伤后续的新模糊。
+     *         没挂成时桌面保持清晰，和轮盘里的图标一眼就能区分
+     *         （以前会退到重压暗把失败盖住）。
      */
-    fun apply(density: Float, root: View?): Boolean {
-        clear("reapply")
+    fun apply(density: Float, root: View?): Long {
+        val generation = ++nextGeneration
+        // 新一轮接管：先无条件摘掉上一轮的模糊，再决定这一轮挂不挂得上。
+        clearCurrent("reapply")
+        appliedGeneration = generation
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             RadialTrace.log("backdrop blur unavailable: sdk=${Build.VERSION.SDK_INT}")
-            return false
+            return generation
         }
         if (root == null) {
             RadialTrace.log("backdrop blur unavailable: no root view")
-            return false
+            return generation
         }
         if (!root.isAttachedToWindow) {
             RadialTrace.log("backdrop blur unavailable: root detached")
-            return false
+            return generation
         }
         if (!root.isHardwareAccelerated) {
             RadialTrace.log("backdrop blur unavailable: not hardware accelerated")
-            return false
+            return generation
         }
         val radius = (BLUR_RADIUS_DP * density).coerceAtLeast(1f)
-        return runCatching {
+        runCatching {
             root.setRenderEffect(
                 RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
             )
             targetRef = WeakReference(root)
             appliedAt = SystemClock.uptimeMillis()
+            expiryGeneration = generation
             mainHandler.removeCallbacks(expiry)
             mainHandler.postDelayed(expiry, MAX_LIFETIME_MS)
             RadialTrace.log(
-                "backdrop blur applied target=${root.javaClass.simpleName} radius=${radius.toInt()}px"
+                "backdrop blur applied target=${root.javaClass.simpleName} " +
+                    "radius=${radius.toInt()}px gen=$generation"
             )
-            true
-        }.getOrElse { throwable ->
+        }.onFailure { throwable ->
             RadialTrace.log(
                 "backdrop blur failed: ${throwable.javaClass.simpleName}:${throwable.message}"
             )
             targetRef = null
-            false
         }
+        return generation
     }
 
-    /** 撤掉模糊。可以在任何退出路径上重复调用。 */
-    fun clear(reason: String = "normal") {
+    /**
+     * 撤掉模糊。可以在任何退出路径上重复调用。
+     *
+     * @param expectedGeneration 调用方 apply 时拿到的令牌；非空且与当前代次
+     *        不一致说明这是一次迟到的旧代次清理（旧 View detach / 旧窗口摘除），
+     *        直接忽略，绝不能清掉新轮盘的模糊，也不能撤掉新代次的过期看门狗。
+     *        传 null 表示无条件清理（没有新轮盘接管时的兜底路径）。
+     */
+    fun clear(reason: String = "normal", expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && expectedGeneration != appliedGeneration) {
+            RadialTrace.log(
+                "backdrop blur clear skipped stale gen=$expectedGeneration " +
+                    "current=$appliedGeneration reason=$reason"
+            )
+            return
+        }
+        clearCurrent(reason)
+    }
+
+    private fun clearCurrent(reason: String) {
         mainHandler.removeCallbacks(expiry)
         val target = targetRef?.get()
         targetRef = null

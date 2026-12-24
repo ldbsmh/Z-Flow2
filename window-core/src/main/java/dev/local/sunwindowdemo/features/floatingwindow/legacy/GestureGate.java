@@ -5,7 +5,9 @@ import java.util.function.BooleanSupplier;
 /** Pure, per-stream policy. Never hand an orphan MOVE to a consumer that missed DOWN. */
 public final class GestureGate {
     private volatile State state;
-    private boolean owned;
+    // Volatile: disable()/update() may run on a different thread than event(), and the
+    // device/down writes before owned=true must be visible to whoever reads owned.
+    private volatile boolean owned;
     private int device;
     private long down;
     public static final class State {
@@ -17,23 +19,31 @@ public final class GestureGate {
         return update(width,height,rects,new int[0],alive);
     }
     public boolean update(int width,int height,int[] rects,int[] controls,BooleanSupplier alive) {
-        state=null;
-        if(width<=0||height<=0||rects==null||controls==null||(rects.length==0&&controls.length==0)||rects.length>8||rects.length%4!=0||alive==null)return false;
-        for(int i=0;i<rects.length;i+=4){
+        boolean valid=width>0&&height>0&&rects!=null&&controls!=null
+            &&!(rects.length==0&&controls.length==0)&&rects.length<=8&&rects.length%4==0&&alive!=null;
+        if(valid)for(int i=0;i<rects.length;i+=4){
             int l=rects[i],t=rects[i+1],r=rects[i+2],b=rects[i+3];
-            if(l<0||t<0||r>width||b!=height||l>=r||t>=b||r-l>width/4||b-t>height/4||(l!=0&&r!=width))return false;
+            if(l<0||t<0||r>width||b!=height||l>=r||t>=b||r-l>width/4||b-t>height/4||(l!=0&&r!=width)){valid=false;break;}
         }
-        if(controls.length>8||controls.length%4!=0)return false;
-        for(int i=0;i<controls.length;i+=4){
+        if(valid&&(controls.length>8||controls.length%4!=0))valid=false;
+        if(valid)for(int i=0;i<controls.length;i+=4){
             int l=controls[i],t=controls[i+1],r=controls[i+2],b=controls[i+3];
-            if(l<0||t<0||r>width||b>height||l>=r||t>=b||r-l>width/2||b-t>height/2)return false;
+            if(l<0||t<0||r>width||b>height||l>=r||t>=b||r-l>width/2||b-t>height/2){valid=false;break;}
+        }
+        if(!valid){
+            // A failed update disables the gate and ends any owned stream, so a later
+            // successful update cannot revive a stream the consumer already missed.
+            state=null;owned=false;return false;
         }
         int[] all=java.util.Arrays.copyOf(rects,rects.length+controls.length);
         System.arraycopy(controls,0,all,rects.length,controls.length);
+        // A successful geometry refresh keeps an in-flight stream; the next event is
+        // still checked against the new state's alive supplier.
         state=new State(all,alive);
         return true;
     }
-    public void disable(){state=null;}
+    /** Ends any owned stream too: a later update must not revive it. */
+    public void disable(){state=null;owned=false;}
     public boolean event(int action,float x,float y,boolean finger,int display,int deviceId,long downTime){
         if(action==0){
             if(!finger||display!=0||(owned&&deviceId!=device))return false;
@@ -43,12 +53,18 @@ public final class GestureGate {
             try{if(!snapshot.alive.getAsBoolean())return false;}catch(RuntimeException failure){return false;}
             for(int i=0;i<snapshot.rects.length;i+=4){
                 if(x>=snapshot.rects[i]&&y>=snapshot.rects[i+1]&&x<snapshot.rects[i+2]&&y<snapshot.rects[i+3]){
-                    owned=true;device=deviceId;down=downTime;return true;
+                    device=deviceId;down=downTime;owned=true;return true;
                 }
             }
             return false;
         }
         if(!owned||display!=0||deviceId!=device||downTime!=down)return false;
+        // Disabled (or the owner died) mid-stream: stop forwarding instead of handing
+        // MOVE/UP to a consumer that is gone, and do not revive the stream later.
+        State snapshot=state;
+        boolean alive=false;
+        if(snapshot!=null)try{alive=snapshot.alive.getAsBoolean();}catch(RuntimeException failure){alive=false;}
+        if(!alive){owned=false;return false;}
         if(action==1||action==3)owned=false;
         return true;
     }

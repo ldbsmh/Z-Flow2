@@ -29,6 +29,10 @@ final class WindowAudio {
     private final MuteState state=new MuteState();
     // Retain the exact IPlayer endpoint: neither piid nor a mutable config can route RELEASE.
     private final Map<MuteState.Player,IInterface> shapedObjects=new HashMap<>();
+    // 释放失败的重试次数（按播放器）；超限才放弃记录，避免瞬时 IPC 失败
+    // 把播放器永久留在静音状态且无人再试。
+    private final Map<MuteState.Player,Integer> releaseAttempts=new HashMap<>();
+    private static final int MAX_RELEASE_ATTEMPTS=5;
     private boolean registered;
     private final AudioManager.AudioPlaybackCallback callback=new AudioManager.AudioPlaybackCallback(){
         @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs){
@@ -74,6 +78,7 @@ final class WindowAudio {
     // Existing controls own one shared per-UID demand; closing the last window clears it.
     boolean setMuted(int clientUid,boolean value){
         if(clientUid<android.os.Process.FIRST_APPLICATION_UID)return false;
+        boolean hadDemand=state.isMuted(clientUid);
         try{
             if(value&&!registered){audio.registerAudioPlaybackCallback(callback,handler);registered=true;}
             List<AudioPlaybackConfiguration> configs=audio.getActivePlaybackConfigurations();
@@ -83,7 +88,15 @@ final class WindowAudio {
             return submitted;
         }catch(RuntimeException e){
             // A failed observation must not drop another UID's existing demand or shaper.
+            // 本次申请静音却连观察都失败：回滚刚写入的需求，避免 isMuted
+            // 长期报 true 却没有任何 shaper、后续 sync 又反复尝试。
             if(!value){state.setMuted(clientUid,Owner.WINDOW,false);releaseUndemanded();}
+            else if(!hadDemand){
+                // 本次新需求没有落地（注册/观察失败）：回滚，避免
+                // isMuted 长期报 true 却没有任何 shaper。
+                // 此前已有的需求不受影响。
+                state.setMuted(clientUid,Owner.WINDOW,false);
+            }
             unregisterIfIdle();
             log.accept("WINDOW_AUDIO_FAILED "+FrameworkAccess.reason(e));return false;
         }
@@ -94,10 +107,34 @@ final class WindowAudio {
         apply.invoke(target,value?mute:reference,value?play:terminate);
     }
     private boolean release(MuteState.Player key){
-        IInterface target=shapedObjects.remove(key);
-        try{shape(key,target,false);return true;}
-        catch(Exception e){log.accept("WINDOW_AUDIO_RELEASED_PLAYER player="+key.playerId()+" "+FrameworkAccess.reason(e));return false;}
-        finally{state.committedRelease(key);}
+        IInterface target=shapedObjects.get(key);
+        try{
+            shape(key,target,false);
+            shapedObjects.remove(key);releaseAttempts.remove(key);
+            state.committedRelease(key);
+            return true;
+        }catch(Exception e){
+            // 端点已死：shaper 随播放器一起消失，放弃记录即可。
+            // 端点还活着但 IPC 瞬时失败：保留 shaped 记录并排有界重试，
+            // 否则状态被清掉后没人再发 terminate，播放器永久静音。
+            boolean endpointAlive=target!=null&&target.asBinder()!=null&&target.asBinder().isBinderAlive()
+                &&key.instance().equals(target.asBinder());
+            int attempts=releaseAttempts.merge(key,1,Integer::sum);
+            if(!endpointAlive||attempts>=MAX_RELEASE_ATTEMPTS){
+                shapedObjects.remove(key);releaseAttempts.remove(key);
+                state.committedRelease(key);
+                log.accept("WINDOW_AUDIO_RELEASE_GIVEN_UP player="+key.playerId()
+                    +" attempts="+attempts+" "+FrameworkAccess.reason(e));
+            }else{
+                log.accept("WINDOW_AUDIO_RELEASE_RETRY player="+key.playerId()
+                    +" attempt="+attempts+" "+FrameworkAccess.reason(e));
+                handler.postDelayed(()->{
+                    if(!state.isMuted(key.uid())&&shapedObjects.containsKey(key))release(key);
+                    unregisterIfIdle();
+                },500L*attempts);
+            }
+            return false;
+        }
     }
     private void releaseUndemanded(){
         for(MuteState.Player key:new ArrayList<>(shapedObjects.keySet()))if(!state.isMuted(key.uid()))release(key);

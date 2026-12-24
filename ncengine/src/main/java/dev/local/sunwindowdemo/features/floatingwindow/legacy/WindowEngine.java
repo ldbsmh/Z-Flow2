@@ -33,9 +33,18 @@ final class WindowEngine {
     private Choreographer frames;
     private WindowAudio audio;
     private TaskCleanupGuard cleanup;
-    void installCleanupGuard(io.github.libxposed.api.XposedModule module,ClassLoader loader){
+    /** 返回句柄供外层纳入安装回滚列表；失败返回 null。 */
+    io.github.libxposed.api.XposedInterface.HookHandle installCleanupGuard(
+            io.github.libxposed.api.XposedModule module,ClassLoader loader){
         TaskCleanupGuard guard=new TaskCleanupGuard(log);
-        if(guard.install(module,loader))cleanup=guard;
+        io.github.libxposed.api.XposedInterface.HookHandle handle=guard.install(module,loader);
+        if(handle!=null)cleanup=guard;
+        return handle;
+    }
+    /** 外层安装失败回滚时清掉本引擎已置位的就绪标记，避免半装状态被当可用。 */
+    void rollbackInstall(){
+        cleanup=null;continuationReady=false;visibleResumeReady=false;
+        launchRoutingReady=false;hooksReady=false;
     }
     private boolean visibleResumeReady;
     void visibleResumeReady(){visibleResumeReady=true;}
@@ -299,18 +308,31 @@ final class WindowEngine {
 
     // Accept existing recovery journals, including groups saved by older engine versions.
     private static final int MAX_RECOVERY_TASKS=8;
+    /**
+     * 动画暂停 repost 的看门狗上限：priority/screen/rotation/leash 任一
+     * 标志卡住时，visibility/animate 的帧回调会无限 repost，会话永久
+     * 停在 transitioning。暂停累计超过上限就直接跳到动画终点收尾。
+     */
+    private static final long ANIMATION_PAUSE_MAX_NS=10_000_000_000L;
+    /** 遮罩轮询上限：可见状态下超过仍未就绪就摘掉遮罩，不无限 repost。 */
+    private static final long COVER_POLL_MAX_MS=15_000L;
     WindowEngine(FrameworkAccess access, Consumer<String> logger) {
         a=access;log=logger;trace=new EntryTrace(a,logger);presentation=new AndroidWindowPresentation(this);
     }
 
     void attach(Object service) {
         if (attached) return;
+        // 事务式 attach：中途失败要回滚已启动的线程/已注册的接收器并
+        // 保持 attached=false，否则重试会重复注册、旧线程也泄漏；
+        // attached=true 之后再失败更糟——永远不再重试却只有半套设施。
+        HandlerThread worker=null;
+        BroadcastReceiver commandReceiver=null,screenReceiver=null;
         try {
             wms = service; context = (Context) a.field(wms, "mContext");
             dev.local.sunwindowdemo.features.diagnostics.Diagnostics.initialize(context,"system");
             root = a.field(wms, "mRoot"); lock = a.field(wms, "mGlobalLock"); atm = a.field(wms, "mAtmService");
             trace.attach(lock);
-            HandlerThread worker = new HandlerThread("SunWindowDemo5",android.os.Process.THREAD_PRIORITY_DISPLAY); worker.start();
+            worker = new HandlerThread("SunWindowDemo5",android.os.Process.THREAD_PRIORITY_DISPLAY); worker.start();
             handler = new Handler(worker.getLooper());
             if(cleanup!=null)cleanup.connect(context,handler,this::cleanupVisible);
             handler.post(()->{
@@ -320,7 +342,7 @@ final class WindowEngine {
                 try{frames=(Choreographer)Choreographer.class.getDeclaredMethod("getSfInstance").invoke(null);}
                 catch(Exception e){frames=Choreographer.getInstance();log.accept("SF_CLOCK_FALLBACK "+e.getClass().getSimpleName());}
             });
-            context.registerReceiver(new BroadcastReceiver() {
+            commandReceiver=new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent i) {
                     if (!Wire.COMMAND.equals(i.getAction())) return;
                     // Permission is enforced by registerReceiver; validate the originating UID too.
@@ -344,12 +366,12 @@ final class WindowEngine {
                     if("RESIZE".equals(op)||"END_RESIZE".equals(op)||"DOCK".equals(op))enqueueControl(i);
                     else command(i);
                 }
-            }, new IntentFilter(Wire.COMMAND), null, handler, Context.RECEIVER_EXPORTED);
+            };
+            context.registerReceiver(commandReceiver, new IntentFilter(Wire.COMMAND), null, handler, Context.RECEIVER_EXPORTED);
             try{continuation=new WindowContinuation(context,log);}catch(Exception e){log.accept("EDGE_CONTINUATION_UNAVAILABLE "+FrameworkAccess.reason(e));}
-            attached = true;
             IntentFilter screen=new IntentFilter(Intent.ACTION_SCREEN_OFF);
             screen.addAction(Intent.ACTION_SCREEN_ON);screen.addAction(Intent.ACTION_USER_PRESENT);
-            context.registerReceiver(new BroadcastReceiver(){
+            screenReceiver=new BroadcastReceiver(){
                 @Override public void onReceive(Context c,Intent i){
                     if(Intent.ACTION_SCREEN_OFF.equals(i.getAction()))cancelRecoveryOpen(null);
                     if(screenBlocked())synchronized(lock){
@@ -361,14 +383,30 @@ final class WindowEngine {
                         try{synchronized(lock){updateScreenState(s);}}catch(Exception e){failure(s,e);}
                     }
                 }
-            },screen,null,handler,Context.RECEIVER_NOT_EXPORTED);
+            };
+            context.registerReceiver(screenReceiver,screen,null,handler,Context.RECEIVER_NOT_EXPORTED);
+            // 全部设施就绪后才标记 attached；此前失败走下面的回滚。
+            attached = true;
             handler.post(() -> {
                 try{orientations.load();}catch(Exception error){log.accept("ORIENTATION_MEMORY_LOAD_FAILED "+FrameworkAccess.reason(error));}
                 loadHistory();historyTick();
                 note("READY: Android " + Build.VERSION.SDK_INT + "；仅系统框架；默认无窗口改动\n" + capabilities());
                 if (journal.getBaseFile().exists()) recover("初始化恢复");
             });
-        } catch (Throwable e) { log.accept("ATTACH_FAILED " + FrameworkAccess.reason(e)); }
+        } catch (Throwable e) {
+            log.accept("ATTACH_FAILED " + FrameworkAccess.reason(e));
+            // 回滚本次已装部分，保持可重试：注销接收器、停工作线程、清字段。
+            attached=false;
+            if(context!=null){
+                if(screenReceiver!=null)try{context.unregisterReceiver(screenReceiver);}catch(RuntimeException ignored){}
+                if(commandReceiver!=null)try{context.unregisterReceiver(commandReceiver);}catch(RuntimeException ignored){}
+            }
+            if(cleanup!=null)cleanup.disconnect();
+            if(handler!=null)handler.removeCallbacksAndMessages(null);
+            if(worker!=null)worker.quitSafely();
+            handler=null;frames=null;audio=null;continuation=null;
+            wms=null;root=null;lock=null;atm=null;context=null;
+        }
     }
 
     private volatile String staticCapabilities;
@@ -1394,15 +1432,21 @@ final class WindowEngine {
         final long duration=VisibilityMotion.durationNs(durationScale);
         report(show?"APPEARING":"CLOSING");
         frames.postFrameCallback(new Choreographer.FrameCallback(){
-            long began=-1,lastFrame=-1,maxGap;int callbacks;
+            long began=-1,lastFrame=-1,maxGap,pausedSince=-1;int callbacks;boolean forceFinish;
             public void doFrame(long now){
                 if(!visible(s)||s.state().restoring()||revision!=s.state().revision())return;
                 try{
                     synchronized(lock){
                         if(s.prioritySuspended||s.screenSuspended||s.rotation.active()||a.presentationLeashed(s.task)){
-                            began=VisibilityMotion.pausedBegan(now,began,lastFrame,true);
-                            lastFrame=now;frames.postFrameCallback(this);return;
-                        }
+                            if(pausedSince<0)pausedSince=now;
+                            if(now-pausedSince<=ANIMATION_PAUSE_MAX_NS){
+                                began=VisibilityMotion.pausedBegan(now,began,lastFrame,true);
+                                lastFrame=now;frames.postFrameCallback(this);return;
+                            }
+                            // 看门狗：暂停太久，直接跳到终点收尾，不再 repost。
+                            log.accept("VISIBILITY_PAUSE_TIMEOUT show="+show+" task="+s.taskId);
+                            began=now-Math.max(1,duration);forceFinish=true;
+                        }else pausedSince=-1;
                         if(began<0)began=now;
                         if(lastFrame>=0)maxGap=Math.max(maxGap,now-lastFrame);lastFrame=now;
                         float t=VisibilityMotion.linearProgress(show,now,began,duration);
@@ -1411,7 +1455,9 @@ final class WindowEngine {
                         s.placement=show?target:sample.placement();s.opacity=startAlpha*sample.alpha();s.barAlpha=startBar*sample.alpha();
                         renderFrame(s);callbacks++;
                         frameReport(show?"APPEARING":"CLOSING");
-                        if(t<1){frames.postFrameCallback(this);return;}
+                        // hide 方向 t 从 1 降到 0，不能只靠 t<1 判完成；
+                        // 看门狗触发时 forceFinish 直接收尾。
+                        if(t<1&&!forceFinish){frames.postFrameCallback(this);return;}
                     }
                     log.accept("VISIBILITY_END show="+show+" callbacks="+callbacks+" maxCallbackGapMs="+(maxGap/1000000f));
                     if(show){s.advance(WindowSessionState.Event.APPEARED);s.placement=target;completeEntryInput(s);report("APPEARED");}
@@ -1532,7 +1578,7 @@ final class WindowEngine {
             VisibilityMotion.animateBaseNs(full,modeChange),durationScale);
         final android.animation.TimeInterpolator curve=full||modeChange?modeCurve:new android.view.animation.AccelerateDecelerateInterpolator();
         frames.postFrameCallback(new Choreographer.FrameCallback(){
-            long began=-1,lastFrame=-1;
+            long began=-1,lastFrame=-1,pausedSince=-1;
             long previousDraw=-1,maxGap,maxWork;int callbacks,nativeWaits;
             public void doFrame(long time){
                 if(!visible(s)||s.state().restoring()||s.state().revision()!=revision)return;
@@ -1540,10 +1586,17 @@ final class WindowEngine {
                 try{
                     synchronized(lock){
                         if(s.prioritySuspended||s.screenSuspended||s.rotation.active()||a.presentationLeashed(s.task)){
-                            nativeWaits++;
-                            if(began>=0&&lastFrame>=0)began+=time-lastFrame;
-                            lastFrame=time;frames.postFrameCallback(this);return;
-                        }
+                            if(pausedSince<0)pausedSince=time;
+                            if(time-pausedSince<=ANIMATION_PAUSE_MAX_NS){
+                                nativeWaits++;
+                                if(began>=0&&lastFrame>=0)began+=time-lastFrame;
+                                lastFrame=time;frames.postFrameCallback(this);return;
+                            }
+                            // 看门狗：暂停太久，跳到终点（t=1）收尾。
+                            log.accept("ANIMATION_PAUSE_TIMEOUT frame="+s.state().frame()
+                                +" full="+full+" task="+s.taskId);
+                            began=time-Math.max(1,duration);
+                        }else pausedSince=-1;
                     }
                     if(began<0)began=time;
                     lastFrame=time;
@@ -1941,7 +1994,7 @@ final class WindowEngine {
     }
     private void pollCover(Session s,TaskCover cover){
         frames.postFrameCallback(new Choreographer.FrameCallback(){
-            long previous=-1,maxGap,maxWork;int callbacks;
+            long previous=-1,maxGap,maxWork,firstFrameAt=-1;int callbacks;
             public void doFrame(long frameTime){
                 long started=SystemClock.elapsedRealtimeNanos();
                 synchronized(lock){
@@ -1970,6 +2023,13 @@ final class WindowEngine {
                                 if(s.launchFlow.timedOut(frameClock)&&!ready)throw new IllegalStateException("launch chain frame timeout");
                                 ready=s.launchFlow.ready(ready,frameClock);
                             }else ready=false;
+                        }
+                        if(firstFrameAt<0)firstFrameAt=frameClock;
+                        if(visible&&!ready&&frameClock-firstFrameAt>COVER_POLL_MAX_MS){
+                            // 看门狗：可见却迟迟不就绪，摘遮罩放行，
+                            // 不能让帧回调无限 repost 把任务盖住。
+                            log.accept("COVER_POLL_TIMEOUT task="+s.taskId+" state="+cover.state());
+                            endCover(s);return;
                         }
                         boolean continuing=cover.step(ready,visible,frameClock);
                         if(s.priorityHideTask){a.opacity(s.task,0);surfaceVisible(s,false);}
@@ -2063,7 +2123,12 @@ final class WindowEngine {
             }
         }}catch(Exception ex){log.accept("HISTORY_CHECK_FAILED task="+e.taskId()+" "+FrameworkAccess.reason(ex));}
         if(changed){saveHistory();notifyRecents();}
-        handler.postDelayed(this::historyTick,400);
+        // 常驻轮询间隔界限：有历史条目/恢复中时 400ms（下限，保证
+        // 全屏就绪与恢复就绪的检测延迟）；完全空闲时放宽到 2000ms
+        // （上限），避免空转唤醒。合并进 tick(s) 风险高（生命周期不同），
+        // 只做间隔分档，不合并。
+        boolean busy=recovering||!history.entries().isEmpty();
+        handler.postDelayed(this::historyTick,busy?400:2000);
     }
     private void notifyRecents(){
         try{synchronized(lock){a.call(a.field(atm,"mTaskChangeNotificationController"),"notifyTaskStackChanged");}}
@@ -2866,6 +2931,12 @@ final class WindowEngine {
             s.lastRuntimeState="diagnostic-unavailable";
         }
     }
+    /**
+     * 每会话常驻轮询。间隔由 WindowLifecycle.Pause 给出并有界：
+     * LIVE/PRIORITY 250ms、SCREEN 500ms、HIDDEN 1000ms；
+     * 会话被移除/restoring/recovering 时 admission=STOP 自行终止，
+     * 不会无限 repost。不要与 historyTick 合并：两者生命周期与锁需求不同。
+     */
     private void tick(Session s) {
         WindowLifecycle.Tick admission=WindowLifecycle.tick(sessions.contains(s),s.state().restoring(),recovering,visible(s));
         if(admission==WindowLifecycle.Tick.STOP)return;
@@ -3174,9 +3245,61 @@ final class WindowEngine {
             Session next=null;for(Session s:group)if(sessions.contains(s)){next=s;break;}
             if(next==null){handler.post(()->endClosedApplications(group));report("SLOT_CLOSED");return;}
             if(restoreTask(next,next.restoreForeground)){forget(next);handler.post(()->restoreGroup(group,0));return;}
-            if(!WindowRecoveryPolicy.retry(attempt)){note("RECOVERY_PENDING：窗口恢复待完成");return;}
+            if(!WindowRecoveryPolicy.retry(attempt)){
+                // 重试耗尽不能让会话永久卡在 restoring：放弃这组恢复、
+                // 清状态删 journal，任务可见性尽力还原，用户可手动处理。
+                abandonRecovery(group,"窗口恢复重试耗尽");return;
+            }
             handler.postDelayed(()->restoreGroup(group,attempt+1),WindowRecoveryPolicy.RETRY_DELAY_MS);
-        }}catch(Throwable e){note("RECOVERY_FAILED："+FrameworkAccess.reason(e));}
+        }}catch(Throwable e){
+            // 异常同样走有界重试，耗尽后放弃；不能只记日志把会话晾在 restoring。
+            if(WindowRecoveryPolicy.retry(attempt)&&handler!=null){
+                log.accept("RECOVERY_RETRY attempt="+attempt+" "+FrameworkAccess.reason(e));
+                handler.postDelayed(()->restoreGroup(group,attempt+1),WindowRecoveryPolicy.RETRY_DELAY_MS);
+            }else{
+                try{synchronized(lock){abandonRecovery(group,"窗口恢复异常耗尽："+FrameworkAccess.reason(e));}}
+                catch(Throwable abandonFailure){log.accept("RECOVERY_ABANDON_FAILED "+FrameworkAccess.reason(abandonFailure));}
+            }
+        }
+    }
+    /**
+     * 恢复重试耗尽后的放弃路径（调用方持有 lock）：
+     * 清 restoring、尽力把任务可见性还回去、从会话表移除并删 journal，
+     * 使后续打开/控制不再被 recoveryPending 永久堵住。
+     * 任务几何可能仍停留在 freeform——这是放弃恢复的代价，好过不可见地卡死。
+     */
+    private void abandonRecovery(java.util.List<Session> group,String why){
+        recovering=false;pendingRecovery=null;recoveryRetryState.resetWaits();
+        if(recoveryRetry!=null&&handler!=null){handler.removeCallbacks(recoveryRetry);recoveryRetry=null;}
+        for(Session s:new java.util.ArrayList<>(group)){
+            if(!sessions.contains(s))continue;
+            try{
+                s.advance(WindowSessionState.Event.RESTORE_FINISHED);
+                s.opacity=1;
+                if(s.startMask!=null){
+                    if(s.startMask.holding())s.startMask.release();
+                    s.startMask.afterTransaction(1);s.startMask=null;
+                }
+                if(s.rotationMask!=null){
+                    if(s.rotationMask.holding())s.rotationMask.release();
+                    s.rotationMask.afterTransaction(1);
+                }
+                if(s.task!=null&&a.bool(s.task,"isAttached")){
+                    surfaceVisible(s,true);a.opacity(s.task,1f);
+                    a.call(wms,"requestTraversal");
+                }
+            }catch(Throwable e){log.accept("RECOVERY_ABANDON_VISIBILITY_FAILED task="+s.taskId+" "+FrameworkAccess.reason(e));}
+            try{forget(s);}
+            catch(Throwable e){
+                log.accept("RECOVERY_ABANDON_FORGET_FAILED task="+s.taskId+" "+FrameworkAccess.reason(e));
+                java.util.ArrayList<Session> next=new java.util.ArrayList<>(sessions);
+                next.remove(s);removePinned(s);sessions=java.util.List.copyOf(next);
+            }
+            if(active==s)active=null;
+        }
+        if(sessions.isEmpty())journal.delete();
+        notifyRecents();
+        note("RECOVERY_ABANDONED："+why);
     }
     private void endClosedApplications(java.util.List<Session> group){
         for(Session s:group)if(s.endOnClose){
@@ -3227,9 +3350,23 @@ final class WindowEngine {
                 forget(s);pendingRecovery=null;recoveryRetryState.resetWaits();
                 handler.post(recoveryRetry=()->recover(why));return;
             }
-            if(!recoveryRetryState.failed()){note("RECOVERY_PENDING：保留全部恢复记录，可手动恢复");return;}
+            if(!recoveryRetryState.failed()){
+                // 耗尽：放弃并清 restoring/删 journal，不能让 recovering
+                // 与会话状态永久卡住、后续打开全部被堵。
+                abandonRecovery(new java.util.ArrayList<>(sessions),"恢复重试耗尽："+why);return;
+            }
             handler.postDelayed(recoveryRetry=()->recover(why),WindowRecoveryPolicy.RETRY_DELAY_MS);
-        }}catch(Throwable e){note("RECOVERY_FAILED："+FrameworkAccess.reason(e)+"；保留全部恢复记录");}
+        }}catch(Throwable e){
+            // 异常也计入重试预算：有界重试，耗尽放弃。
+            if(handler!=null&&recoveryRetryState.failed()){
+                log.accept("RECOVERY_RETRY waits="+recoveryRetryState.waits()+" "+FrameworkAccess.reason(e));
+                handler.postDelayed(recoveryRetry=()->recover(why),WindowRecoveryPolicy.RETRY_DELAY_MS);
+            }else{
+                try{synchronized(lock){abandonRecovery(new java.util.ArrayList<>(sessions),
+                    "恢复异常耗尽："+FrameworkAccess.reason(e));}}
+                catch(Throwable abandonFailure){log.accept("RECOVERY_ABANDON_FAILED "+FrameworkAccess.reason(abandonFailure));}
+            }
+        }
     }
 
     private String describe(Session s) {

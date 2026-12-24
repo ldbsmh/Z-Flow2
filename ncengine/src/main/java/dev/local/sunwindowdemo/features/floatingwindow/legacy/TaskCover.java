@@ -74,12 +74,13 @@ final class TaskCover {
     }
     private void drawIcon()throws Exception{
         if(iconDrawn)return;
-        // An unknown snapshot is not an explicit choice to use the application original.
-        if(!dev.local.sunwindowdemo.features.iconlayers.IconAssets.ready())return;
+        // 图标适配未就绪（桩 ready() 恒 false）时直接用系统原图标；
+        // 以前在这里 return，遮罩图标永远画不出来（空白封面）。
         Drawable original;
         try{original=iconContext.getPackageManager().getApplicationIcon(pkg);}
         catch(android.content.pm.PackageManager.NameNotFoundException missing){original=iconContext.getPackageManager().getDefaultActivityIcon();}
-        Drawable drawable=dev.local.sunwindowdemo.features.iconlayers.IconAssets.colored(iconContext,pkg);
+        Drawable drawable=dev.local.sunwindowdemo.features.iconlayers.IconAssets.ready()
+            ?dev.local.sunwindowdemo.features.iconlayers.IconAssets.colored(iconContext,pkg):null;
         if(drawable==null)drawable=original;
         Surface canvasSurface=new Surface(icon);
         try{

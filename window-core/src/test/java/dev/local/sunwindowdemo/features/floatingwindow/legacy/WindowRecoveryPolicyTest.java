@@ -72,11 +72,19 @@ public class WindowRecoveryPolicyTest {
         retry.begin();
         retry.failed();
         assertFalse("等待未耗尽时重扫就绪状态不生效", retry.becameReady());
-        for (int i = 0; i < 101; i++) retry.failed();
-        retry.begin();
-        for (int i = 0; i < 101; i++) retry.failed();
+        assertTrue("未耗尽时不消费一次性复查", retry.needsReadinessCheck());
+        // 不重新 begin：耗尽后同一次复查机会仍应可用，而不是永久停在耗尽态。
+        for (int i = 0; i < 100; i++) retry.failed();
+        assertEquals(101, retry.waits());
         assertTrue("等待耗尽后重扫一次并清零", retry.becameReady());
         assertEquals(0, retry.waits());
+        assertFalse("复查已消费", retry.needsReadinessCheck());
         assertFalse("只重扫一次", retry.becameReady());
+        for (int i = 0; i < 101; i++) retry.failed();
+        assertFalse("再次耗尽也不重复复查", retry.becameReady());
+        retry.begin();
+        assertTrue("新一轮 begin 后复查机会恢复", retry.needsReadinessCheck());
+        for (int i = 0; i < 101; i++) retry.failed();
+        assertTrue(retry.becameReady());
     }
 }
