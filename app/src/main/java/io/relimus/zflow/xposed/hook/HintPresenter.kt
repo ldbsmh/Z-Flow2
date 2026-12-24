@@ -121,8 +121,19 @@ internal class HintPresenter(
                     packageName = packageName
                 )
 
+        /*
+         * 形态不能只看横屏名单：屏幕已经横屏（例如横屏应用不在
+         * 名单里、多任务界面已旋转）时若仍走竖屏定位，提示框会按
+         * 竖屏宽高摆放，与物理右上角触发区对不上（Bug2）。名单或
+         * 实际显示任一为横屏，都走横屏几何；横屏处理器内部再按
+         * 父容器尺寸与旋转区分自然/物理坐标系。
+         */
+        val displayLandscape =
+            LandscapeSwipeGestureHandler
+                .isDisplayLandscape(context)
+
         val requiredMode =
-            if (landscapeListed) {
+            if (landscapeListed || displayLandscape) {
                 GestureDisplayMode.LANDSCAPE
             } else {
                 GestureDisplayMode.PORTRAIT
@@ -132,6 +143,7 @@ internal class HintPresenter(
             "SHOW_HINT_MODE " +
                 "package=$packageName " +
                 "landscapeListed=$landscapeListed " +
+                "displayLandscape=$displayLandscape " +
                 "requiredMode=$requiredMode " +
                 "parent=${host.identity(parent)} " +
                 "parentSize=${parent.width}x${parent.height}"
@@ -289,7 +301,13 @@ internal class HintPresenter(
             host.debugLog(
                 "SHOW_HINT_POSITIONED " +
                     "mode=$requiredMode " +
-                    "xy=(${target.x},${target.y})"
+                    "xy=(${target.x},${target.y}) " +
+                    "landscape=" +
+                    if (requiredMode == GestureDisplayMode.LANDSCAPE) {
+                        LandscapeSwipeGestureHandler.debugState()
+                    } else {
+                        "-"
+                    }
             )
 
             parent.postOnAnimation {

@@ -35,7 +35,8 @@ PACKAGES = {
 APP_RULE_API = {
     "io.relimus.zflow.gesture." + n for n in (
         "SwipeProgressZone", "SwipeProgressGate", "SwipeProgressAction",
-        "SwipeProgressRules", "SwipeLaunchGate", "SwipeCallbackGate")
+        "SwipeProgressRules", "SwipeLaunchGate", "SwipeCallbackGate",
+        "DropTargetGeometry", "DropTargetRect")
 } | {
     "io.relimus.zflow.gesture.radial." + n for n in (
         "RadialCorner", "RadialPoint", "RadialLayout", "RadialGeometry",

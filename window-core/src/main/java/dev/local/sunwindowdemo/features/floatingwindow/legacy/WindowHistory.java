@@ -2,7 +2,9 @@ package dev.local.sunwindowdemo;
 
 import java.util.*;
 
-/** A closed floating task stays hidden until a real fullscreen frame has been restored. */
+/** Snapshot-refresh bookkeeping for tasks that were windowed: an entry lives until a real
+ * fullscreen frame is restored and re-snapshotted. Recents hiding itself is visibility-
+ * driven (see RecentsPolicy) and no longer reads this history. */
 public final class WindowHistory {
     public record Entry(int taskId,int userId,String pkg,String component,String baseId){}
     private final Map<Integer,Entry> entries=new LinkedHashMap<>();
