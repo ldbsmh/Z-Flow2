@@ -36,4 +36,13 @@ public class UidPolicyTest {
         assertTrue(UidPolicy.allowBulkRead(10200, 10123, true, true));
         assertFalse("自称 SystemUI 但 UID 不是", UidPolicy.allowBulkRead(10500, 10123, true, false));
     }
+
+    @Test
+    public void negativeUidAlwaysRejected() {
+        assertFalse(UidPolicy.allowWrite(-1, -1));
+        assertFalse(UidPolicy.allowWrite(-1, 10123));
+        assertFalse(UidPolicy.allowBulkRead(-1, -1, true, true));
+        assertFalse(UidPolicy.isTrustedUid(-1, -1, -1, -1));
+    }
+
 }

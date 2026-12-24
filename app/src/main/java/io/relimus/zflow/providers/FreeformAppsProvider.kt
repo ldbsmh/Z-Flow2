@@ -53,6 +53,7 @@ class FreeformAppsProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (!ProviderAccess.allowRate()) return ProviderAccess.denied("rate limited")
         return when (method) {
             METHOD_GET_APPS -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
@@ -108,7 +109,8 @@ class FreeformAppsProvider : ContentProvider() {
             context.packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
         }.getOrDefault(emptySet())
         if (packages.isEmpty()) return false
-        if (packages.any { it in LAUNCHER_PACKAGES }) return true
+        // 包名对上还不够，必须是系统应用，防普通应用抢注 launcher 包名冒充。
+        if (packages.any { it in LAUNCHER_PACKAGES && ProviderAccess.isSystemPackage(context, it) }) return true
 
         /*
          * 兜底：调用方是不是当前默认桌面。
@@ -124,7 +126,7 @@ class FreeformAppsProvider : ContentProvider() {
                 ?.activityInfo
                 ?.packageName
         }.getOrNull()
-        return home != null && home in packages
+        return home != null && home in packages && ProviderAccess.isSystemPackage(context, home)
     }
 
     override fun query(

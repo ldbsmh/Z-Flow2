@@ -158,7 +158,7 @@ class ChooseAppsViewModel(application: Application) : AndroidViewModel(applicati
                 TYPE_BLACKLIST -> repository.insertBlacklist(packageName, userId)
                 TYPE_LANDSCAPE -> addLandscapeApp(packageName)
                 TYPE_TRUSTED -> withContext(Dispatchers.IO) {
-                    TrustedCallers.add(getApplication(), packageName)
+                    TrustedCallers.add(getApplication(), packageName, userId)
                 }
                 TYPE_RADIAL -> withContext(Dispatchers.IO) {
                     // 超上限时 add 返回 false，界面侧已经在点击前拦掉了，
@@ -181,7 +181,7 @@ class ChooseAppsViewModel(application: Application) : AndroidViewModel(applicati
                 TYPE_BLACKLIST -> repository.deleteBlacklist(packageName, userId)
                 TYPE_LANDSCAPE -> removeLandscapeApp(packageName)
                 TYPE_TRUSTED -> withContext(Dispatchers.IO) {
-                    TrustedCallers.remove(getApplication(), packageName)
+                    TrustedCallers.remove(getApplication(), packageName, userId)
                 }
                 TYPE_RADIAL -> withContext(Dispatchers.IO) {
                     RadialAppsStore.remove(getApplication(), RadialAppsStore.keyOf(packageName, userId))

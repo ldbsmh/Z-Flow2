@@ -433,6 +433,7 @@ final class WindowEngine {
                 "OPEN_MINI task="+i.getIntExtra("taskId",-1)+" pkg="+pkg);
             Bundle extras = i.getExtras();
             final int targetUser=i.getIntExtra("userId",0);
+            requireTargetUserUnlocked(targetUser);
             // Z-Flow 的「最多同时小窗数量」随请求下发（1~5）。引擎不读对方 SP，
             IBinder lease = uiLease;
             if (lease == null || !lease.isBinderAlive()) throw new IllegalStateException("控制进程已退出");
@@ -443,6 +444,13 @@ final class WindowEngine {
             synchronized (lock) {
                 int requestTask=i.getIntExtra("taskId",-1);
                 Session retained=sessionFor(taskForOpen(requestTask,pkg));
+                if(retained!=null&&(!pkg.equals(retained.pkg)||retained.userId!=targetUser)){
+                    // 复用已存在会话前必须核对包名与用户：请求方指定任意
+                    // taskId 不能把别人的会话当成自己的窗口呈现/收成迷你窗。
+                    log.accept("START_REUSE_REJECTED task="+retained.taskId+" want="+pkg+"/"+targetUser
+                        +" session="+retained.pkg+"/"+retained.userId);
+                    throw new IllegalStateException("目标任务与请求不匹配");
+                }
                 if(retained!=null){
                     if(!presentExisting(retained,false)){if(waitStart(i))return;throw new EntryNotReady();}
                     // 多任务卡片上滑：这个应用已经有窗口了，把它收成迷你窗，而不是留在默认窗。
@@ -554,6 +562,15 @@ final class WindowEngine {
                 throw new IllegalArgumentException("shortcut identity");
             final int shortcutUser=shortcut?(Integer)a.call(request.getParcelableExtra("shortcutUser",UserHandle.class),"getIdentifier"):-1;
             final int targetUser=request.getIntExtra("userId",0);
+            requireTargetUserUnlocked(shortcut?shortcutUser:targetUser);
+            if(shortcut){
+                // PendingIntent 的创建者必须是目标包本身或系统应用（如桌面
+                // 发出的快捷方式）。第三方应用伪造指向别家包名的 PI 不放行，
+                // fill-in 不再无条件以系统身份 BAL 发送。
+                String creator=shortcutLaunch.getCreatorPackage();
+                if(creator==null||(!creator.equals(pkg)&&!isSystemPackage(creator)))
+                    throw new IllegalArgumentException("shortcut creator mismatch");
+            }
             if(!shortcut){
                 // Package opens intentionally select the task of the requested user before retained mini-programs.
                 Session retained=null;
@@ -562,6 +579,7 @@ final class WindowEngine {
                     if(!presentExisting(retained,request.getBooleanExtra("wakeStep",false))){
                         waitOpen(request,attempt,"wait-session",retained.taskId);return;
                     }
+                    if(request.getBooleanExtra("mini",false))queueMini(retained);
                     request.putExtra("taskId",retained.taskId);completeOpen(request,true);report("REOPEN");return;
                 }
             }
@@ -585,7 +603,11 @@ final class WindowEngine {
                 try{ComponentName component=(ComponentName)a.field(task,"realActivity");
                     if(component!=null&&pkg.equals(component.getPackageName())&&(Integer)a.field(task,"mUserId")==targetUser
                         &&a.bool(task,"isRootTask")&&a.bool(task,"isLeafTask")){
-                        long moved=(Long)a.field(task,"mLastTimeMoved");if(moved>newest[0]){newest[0]=moved;candidate[0]=task;}
+                        // 请求显式指定 taskId 时优先选它（同包多任务不能开错）；
+                        // 指定任务不存在/不匹配时才退回最近使用的。
+                        int wanted=request.getIntExtra("taskId",-1);
+                        if(wanted>=0&&(Integer)a.field(task,"mTaskId")==wanted){candidate[0]=task;newest[0]=Long.MAX_VALUE;}
+                        else{long moved=(Long)a.field(task,"mLastTimeMoved");if(moved>newest[0]){newest[0]=moved;candidate[0]=task;}}
                     }
                 }catch(Exception e){throw new IllegalStateException(e);}
             });}
@@ -870,6 +892,36 @@ final class WindowEngine {
     private void requireUnlocked(String message){
         KeyguardManager keyguard=context.getSystemService(KeyguardManager.class);
         if(keyguard==null||keyguard.isKeyguardLocked())throw new IllegalStateException(message);
+    }
+    /**
+     * 跨用户（工作资料/分身）打开前检查目标用户已解锁且不在 quiet mode，
+     * 否则等于绕过工作资料锁。主用户走 keyguard 检查即可。
+     * isUserUnlocked(int) 是 SystemApi，system_server 上下文反射可达；
+     * 查不到时 fail-closed 拒绝跨用户打开。
+     */
+    private void requireTargetUserUnlocked(int targetUser){
+        if(targetUser<0||targetUser>100000)throw new IllegalArgumentException("目标用户不合法");
+        if(targetUser==0)return;
+        try{
+            android.os.UserManager um=context.getSystemService(android.os.UserManager.class);
+            if(um==null)throw new IllegalStateException("用户服务不可用");
+            UserHandle handle=(UserHandle)UserHandle.class
+                .getMethod("of",int.class).invoke(null,targetUser);
+            if(um.isQuietModeEnabled(handle))
+                throw new IllegalStateException("目标用户处于静默模式");
+            Object unlocked=android.os.UserManager.class
+                .getMethod("isUserUnlocked",int.class).invoke(um,targetUser);
+            if(!Boolean.TRUE.equals(unlocked))
+                throw new IllegalStateException("目标用户尚未解锁");
+        }catch(IllegalStateException e){throw e;}
+        catch(Exception e){throw new IllegalStateException("无法确认目标用户解锁状态");}
+    }
+    private boolean isSystemPackage(String pkg){
+        try{
+            android.content.pm.ApplicationInfo info=context.getPackageManager().getApplicationInfo(pkg,0);
+            return (info.flags&(android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                |android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0;
+        }catch(Exception e){return false;}
     }
     /** A recovery journal with no live session means a previous window still awaits restoration. */
     private boolean unrecoveredJournal(){return sessions.isEmpty()&&journal.getBaseFile().exists();}

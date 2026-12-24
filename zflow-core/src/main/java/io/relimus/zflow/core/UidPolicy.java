@@ -10,7 +10,7 @@ public final class UidPolicy {
      */
     public static boolean isTrustedUid(int uid, int appUid, Integer systemUiUid, Integer homeUid) {
         if (uid < 0) return false;
-        if (uid == 0 || uid == 1000 || uid == appUid) return true;
+        if (uid == 0 || uid == 1000 || (appUid >= 0 && uid == appUid)) return true;
         if (systemUiUid != null && uid == systemUiUid) return true;
         if (homeUid != null && uid == homeUid) return true;
         return false;
@@ -18,6 +18,7 @@ public final class UidPolicy {
 
     /** 写入类调用只允许 system / root / 本应用。 */
     public static boolean allowWrite(int uid, int appUid) {
+        if (uid < 0 || appUid < 0) return false;
         return uid == 0 || uid == 1000 || uid == appUid;
     }
 
@@ -25,6 +26,7 @@ public final class UidPolicy {
      * 批量读取：本应用、system、root，或（allowSystemUi 时）SystemUI。
      */
     public static boolean allowBulkRead(int uid, int appUid, boolean allowSystemUi, boolean callerIsSystemUi) {
+        if (uid < 0 || appUid < 0) return false;
         if (uid == appUid || uid == 0 || uid == 1000) return true;
         return allowSystemUi && callerIsSystemUi;
     }

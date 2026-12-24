@@ -10,5 +10,11 @@ object CapabilityPolicy {
 
     fun token(secret: ByteArray, uid: Int): String = CapabilityToken.token(secret, uid)
 
+    fun windowToken(secret: ByteArray, uid: Int, nowMs: Long): String =
+        CapabilityToken.token(secret, uid, CapabilityToken.windowOf(nowMs))
+
+    fun matchesWindow(secret: ByteArray, uid: Int, supplied: String?, nowMs: Long): Boolean =
+        CapabilityToken.matchesWindow(secret, uid, supplied, nowMs)
+
     fun matches(expected: String, supplied: String?): Boolean = CapabilityToken.matches(expected, supplied)
 }

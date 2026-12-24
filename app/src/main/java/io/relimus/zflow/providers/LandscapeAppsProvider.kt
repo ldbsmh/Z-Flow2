@@ -62,11 +62,18 @@ class LandscapeAppsProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (!ProviderAccess.allowRate()) return ProviderAccess.denied("rate limited")
         return when (method) {
             METHOD_IS_LANDSCAPE -> {
+                val ctx = context ?: return ProviderAccess.denied("context unavailable")
                 val pkg = extras?.getString(EXTRA_PACKAGE_NAME).orEmpty()
+                if (!ProviderAccess.allowSingleQuery(ctx, pkg)) {
+                    return ProviderAccess.denied("single query not allowed")
+                }
+                // 先校验包名再读，且按值类型判断：传 __version__ 这类内部 key
+                // 以前会让 getBoolean 抛 ClassCastException。
                 Bundle().apply {
-                    putBoolean(EXTRA_RESULT, pkg.isNotEmpty() && prefs.getBoolean(pkg, false))
+                    putBoolean(EXTRA_RESULT, isValidPackageName(pkg) && prefs.all[pkg] == true)
                 }
             }
             METHOD_GET_ALL -> {
@@ -80,8 +87,14 @@ class LandscapeAppsProvider : ContentProvider() {
                     }.keys))
                 }
             }
-            METHOD_GET_VERSION -> Bundle().apply {
-                putLong(EXTRA_VERSION, prefs.getLong(KEY_VERSION, 0L))
+            METHOD_GET_VERSION -> {
+                val ctx = context ?: return ProviderAccess.denied("context unavailable")
+                if (!ProviderAccess.allowTrustedReader(ctx)) {
+                    return ProviderAccess.denied("read not allowed")
+                }
+                Bundle().apply {
+                    putLong(EXTRA_VERSION, prefs.getLong(KEY_VERSION, 0L))
+                }
             }
             METHOD_ADD -> {
                 if (!ProviderAccess.allowWrite(TAG, method)) {
