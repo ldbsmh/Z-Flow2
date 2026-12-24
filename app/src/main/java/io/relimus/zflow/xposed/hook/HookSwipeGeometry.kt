@@ -14,8 +14,13 @@ internal fun dp(context: Context, value: Float): Int {
     return (value * context.resources.displayMetrics.density + 0.5f).toInt()
 }
 
-/** 把 View 从它的父容器上摘下（父容器不是 ViewGroup 时忽略）。 */
+/**
+ * 把提示框 View 摘下：横屏 overlay 宿主的先从 WindowManager
+ * 摘窗（它的 parent 是窗口根、不是 recents 父容器），其余
+ * 按父容器子 View 摘。所有摘除路径都走这里，避免悬浮窗泄漏。
+ */
 internal fun detachFromParent(view: View) {
+    if (HintOverlayWindow.detach(view)) return
     (view.parent as? ViewGroup)?.removeView(view)
 }
 

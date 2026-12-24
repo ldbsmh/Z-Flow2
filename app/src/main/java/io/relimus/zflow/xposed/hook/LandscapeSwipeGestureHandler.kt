@@ -16,14 +16,26 @@ import io.relimus.zflow.gesture.DropTargetRect
 object LandscapeSwipeGestureHandler {
 
     /*
-     * 当前设备的 Quickstep 在横屏时某个来源仍可能报告 ROTATION_0，
-     * 以前只看 WindowManager.defaultDisplay.rotation 一个来源，
-     * 报告 0 就盲猜 ROTATION_270；手机转到另一侧横屏（实际
-     * ROTATION_90）时猜错 180°，提示框落到物理左下角（Bug2）。
+     * Bug2 坐标链（提示框落相邻角：充电口右→左上、充电口左→右下）：
      *
-     * 现在从多个来源收集报告旋转，任一来源报告了明确的非零旋转
-     * 就以它为准（见 DropTargetGeometry.resolveEffectiveRotation），
-     * 全部报告 0 时才回退到实测的 ROTATION_270。
+     * 输入侧一直是对的：MotionEvent.rawX/rawY 是显示坐标系，
+     * 物理右上角即 raw 大 x、小 y，命中矩形按物理右上角直算，
+     * 拖到右上角能触发。错的是视觉侧：提示框原是 recents 根布局
+     * 的子 View，实际被摆在父容器右上角而没有旋转补偿（有效
+     * 旋转解为 ROTATION_0，或横屏父容器物理分支摆缓冲区右上
+     * 角），合成器把父容器转 ±90° 后右上角就转到相邻角——
+     * 充电口右侧（映射 ROTATION_270）落左上、充电口左侧
+     * （映射 ROTATION_90）落右下，与真机逐一吻合；「猜错
+     * 180°」模型预测两种横屏都落左下，已被证伪。7795738 把
+     * 旋转来源扩到四个仍不生效：recents 上下文里
+     * context.display / windowConfiguration 是 recents 窗口
+     * 自己的竖屏配置，DisplayManager / defaultDisplay 也可能
+     * 报告 recents 强制的方向，靠报告值选角走不通。
+     *
+     * 现在横屏提示框挂独立悬浮窗（HintOverlayWindow），由
+     * WindowManager 以 gravity=TOP|RIGHT 在显示坐标系锚定，
+     * 摆放与命中都不再依赖旋转判定；本文件的旋转收集只保留
+     * 给诊断日志对照、以及 overlay 挂载失败时父容器兜底摆放。
      */
 
     private val locationScreenRect = Rect()
@@ -36,9 +48,13 @@ object LandscapeSwipeGestureHandler {
     @Volatile
     private var parentUsesNaturalCoordinates = false
 
-    /** 各来源报告的旋转（按可信度排序），供判定与诊断日志对照。 */
+    /** 各来源报告的旋转（按可信度排序），供兜底判定与诊断日志对照。 */
     @Volatile
     private var reportedRotations: List<Int> = emptyList()
+
+    /** 各来源原值（带来源名），诊断日志里逐个对照，失败来源记 err。 */
+    @Volatile
+    private var reportedRotationSources: String = "-"
 
     @Volatile
     private var effectiveRotation =
@@ -63,6 +79,14 @@ object LandscapeSwipeGestureHandler {
     @Volatile
     private var naturalHeight = 0
 
+    /** 最近一次摆放的宿主状态（overlay 参数 / 父容器兜底），供诊断日志。 */
+    @Volatile
+    private var hostState: String = "-"
+
+    /** 最近一次提示框实测屏幕位置（getLocationOnScreen），供诊断日志。 */
+    @Volatile
+    private var measuredLocation: String = "-"
+
     fun activate(context: Context) {
         active = true
 
@@ -78,6 +102,7 @@ object LandscapeSwipeGestureHandler {
 
         // 旋转/尺寸一并清掉，避免下一轮横屏沿用上一轮的坐标系判定。
         reportedRotations = emptyList()
+        reportedRotationSources = "-"
         effectiveRotation =
             DropTargetGeometry.FALLBACK_LANDSCAPE_ROTATION
         positionedMarginRight = null
@@ -86,6 +111,8 @@ object LandscapeSwipeGestureHandler {
         realScreenHeight = 0
         naturalWidth = 0
         naturalHeight = 0
+        hostState = "-"
+        measuredLocation = "-"
 
         clearHitRects()
     }
@@ -113,6 +140,12 @@ object LandscapeSwipeGestureHandler {
             append(" parentNatural=")
             append(parentUsesNaturalCoordinates)
 
+            append(" host=")
+            append(hostState)
+
+            append(" measuredLocation=")
+            append(measuredLocation)
+
             append(" reportedRotations=")
             append(
                 reportedRotations.joinToString(
@@ -120,6 +153,10 @@ object LandscapeSwipeGestureHandler {
                     postfix = "]"
                 ) { rotationName(it) }
             )
+
+            append(" rotationSources={")
+            append(reportedRotationSources)
+            append('}')
 
             append(" effectiveRotation=")
             append(rotationName(effectiveRotation))
@@ -151,13 +188,7 @@ object LandscapeSwipeGestureHandler {
         marginRight: Int,
         marginTop: Int
     ) {
-        if (
-            !target.isAttachedToWindow ||
-            target.width <= 0 ||
-            target.height <= 0 ||
-            parent.width <= 0 ||
-            parent.height <= 0
-        ) {
+        if (!target.isAttachedToWindow) {
             return
         }
 
@@ -167,12 +198,55 @@ object LandscapeSwipeGestureHandler {
         positionedMarginRight = marginRight
         positionedMarginTop = marginTop
 
+        // 父容器尺寸只作诊断对照（横屏时它可能是竖屏自然尺寸），
+        // overlay 路径的落点与它无关。
         naturalWidth = parent.width
         naturalHeight = parent.height
 
+        if (HintOverlayWindow.isHosted(target)) {
+            /*
+             * 主路径：独立窗口 + gravity=TOP|RIGHT 系统锚定。
+             * 这里只确认锚定参数、清掉父容器时代的平移，落点由
+             * WindowManager 在显示坐标系决定，90/270 两侧都成立。
+             */
+            parentUsesNaturalCoordinates = false
+            target.translationX = 0f
+            target.translationY = 0f
+            val sizePx = when {
+                target.width > 0 -> target.width
+                else ->
+                    (target.layoutParams as? WindowManager.LayoutParams)
+                        ?.width ?: 0
+            }
+            if (sizePx > 0) {
+                HintOverlayWindow.ensureAnchored(
+                    view = target,
+                    sizePx = sizePx,
+                    marginRightPx = marginRight,
+                    marginTopPx = marginTop
+                )
+            }
+            hostState = "overlay(${HintOverlayWindow.paramsState(target)})"
+            updateHitRects(target)
+            return
+        }
+
+        if (
+            target.width <= 0 ||
+            target.height <= 0 ||
+            parent.width <= 0 ||
+            parent.height <= 0
+        ) {
+            return
+        }
+
+        hostState = "parentFallback"
+
         /*
-         * 横屏名单应用中，如果 Quickstep 根布局仍然宽小于高，
-         * 表示它继续使用竖屏自然坐标系。
+         * 兜底路径（overlay 挂载失败）：Quickstep 根布局仍然
+         * 宽小于高，表示它继续使用竖屏自然坐标系，只能按
+         * effectiveRotation 逆变换选角——这正是 Bug2 的旧链路，
+         * 仅在悬浮窗不可用时退回，日志 host=parentFallback 可辨。
          */
         parentUsesNaturalCoordinates =
             parent.width < parent.height
@@ -291,6 +365,51 @@ object LandscapeSwipeGestureHandler {
 
         val location = IntArray(2)
         view.getLocationOnScreen(location)
+        measuredLocation = "(${location[0]},${location[1]})"
+
+        if (HintOverlayWindow.isHosted(view)) {
+            /*
+             * overlay 窗口的实测屏幕位置与 raw 坐标同系（轮盘
+             * 悬浮窗已用同一换算），命中区直接由实测位置扩出，
+             * 与视觉落点永远重合。刚挂上还没布局时实测可能是
+             * (0,0)（右上角不可能是原点），此时用锚定公式按
+             * 当前方向显示宽算期望矩形兜底，MOVE/UP 时会再刷新。
+             */
+            parentUsesNaturalCoordinates = false
+            val marginRight = positionedMarginRight
+            val marginTop = positionedMarginTop
+            val hitRect = if (
+                location[0] == 0 && location[1] == 0 &&
+                marginRight != null && marginTop != null &&
+                realScreenWidth > 0
+            ) {
+                DropTargetGeometry.anchoredTopRightScreenRect(
+                    displayWidth = realScreenWidth,
+                    targetWidth = view.width,
+                    targetHeight = view.height,
+                    marginRight = marginRight,
+                    marginTop = marginTop,
+                    extra = extra
+                )
+            } else {
+                DropTargetGeometry.hitRectAroundScreenLocation(
+                    locationX = location[0],
+                    locationY = location[1],
+                    targetWidth = view.width,
+                    targetHeight = view.height,
+                    extra = extra
+                )
+            }
+            locationScreenRect.set(
+                hitRect.left,
+                hitRect.top,
+                hitRect.right,
+                hitRect.bottom
+            )
+            convertedScreenRect.set(locationScreenRect)
+            naturalRect.setEmpty()
+            return
+        }
 
         locationScreenRect.set(
             location[0] - extra,
@@ -379,10 +498,10 @@ object LandscapeSwipeGestureHandler {
         /*
          * 单一坐标系命中，不取并集：
          *
-         * MotionEvent.rawX/rawY 是物理屏幕坐标。父容器用自然坐标系时，
-         * 唯一可信的命中矩形是按物理右上角直算的 convertedScreenRect
-         * （raw 坐标 + 当前方向物理尺寸）；父容器已是物理坐标系时用
-         * getLocationOnScreen 的 locationScreenRect。
+         * MotionEvent.rawX/rawY 是显示坐标。overlay 宿主时命中矩形
+         * 由提示框实测屏幕位置扩出（locationScreenRect，与 raw 同系）；
+         * 只有父容器兜底且父容器用自然坐标系时，才用按物理右上角
+         * 直算的 convertedScreenRect。
          *
          * 以前把 location/converted/natural 三个矩形分别与 raw、local、
          * 换算后的坐标取并集，镜像角落也会误命中（手指在左下角却判定
@@ -411,68 +530,76 @@ object LandscapeSwipeGestureHandler {
     @Suppress("DEPRECATION")
     private fun updateDisplayState(context: Context) {
         /*
-         * 从多个来源收集旋转，按可信度排序。单个来源在横屏下报告
-         * ROTATION_0 是已知怪癖（Bug2），不能让它盖掉其他来源的
-         * 明确报告；全部来源都失败时保留上次结果。
+         * 从多个来源收集旋转原值，按可信度排序并带来源名记录。
+         * 现在只用于诊断对照与 overlay 失败时的兜底摆放：
+         * 真机已证明这些来源在 recents 上下文里可能一致地与
+         * 合成映射不符（Bug2），主路径落点不再依赖它们。
+         * 全部来源都失败时保留上次结果。
          */
         val rotations = mutableListOf<Int>()
+        val sources = mutableListOf<String>()
         var metricsWidth = 0
         var metricsHeight = 0
 
+        fun record(name: String, block: () -> Int?) {
+            val rotation = runCatching(block).getOrNull()
+            if (rotation != null) {
+                rotations.add(rotation)
+                sources.add("$name=${rotationName(rotation)}")
+            } else {
+                sources.add("$name=err")
+            }
+        }
+
         // 1) DisplayManager 的默认显示：系统侧的显示状态。
-        runCatching {
+        record("displayManager") {
             val displayManager =
                 context.getSystemService(DisplayManager::class.java)
             val display =
                 displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
-            if (display != null) {
-                rotations.add(display.rotation)
-                val metrics = DisplayMetrics()
-                display.getRealMetrics(metrics)
-                metricsWidth = metrics.widthPixels
-                metricsHeight = metrics.heightPixels
-            }
+                    ?: return@record null
+            val metrics = DisplayMetrics()
+            display.getRealMetrics(metrics)
+            metricsWidth = metrics.widthPixels
+            metricsHeight = metrics.heightPixels
+            display.rotation
         }
 
-        // 2) 当前 Context 关联的 Display。
-        runCatching {
-            rotations.add(context.display.rotation)
+        // 2) 当前 Context 关联的 Display（recents 窗口自己的配置）。
+        record("contextDisplay") {
+            context.display.rotation
         }
 
         // 3) 旧来源 WindowManager.defaultDisplay（保留兼容与尺寸兜底）。
-        runCatching {
+        record("wmDefaultDisplay") {
             val windowManager =
                 context.getSystemService(
                     Context.WINDOW_SERVICE
                 ) as WindowManager
-            rotations.add(windowManager.defaultDisplay.rotation)
             if (metricsWidth <= 0 || metricsHeight <= 0) {
                 val metrics = DisplayMetrics()
                 windowManager.defaultDisplay.getRealMetrics(metrics)
                 metricsWidth = metrics.widthPixels
                 metricsHeight = metrics.heightPixels
             }
+            windowManager.defaultDisplay.rotation
         }
 
-        // 4) 窗口配置里的旋转（隐藏 API，反射读取；失败就跳过）。
-        //    竖屏锁定的 recents 窗口被合成器旋转时，这里可能正是
-        //    能区分 90/270 的那个值。
-        runCatching {
+        // 4) 窗口配置里的旋转（隐藏 API，反射读取；失败记 err）。
+        record("windowConfiguration") {
             val configuration = context.resources.configuration
             val windowConfiguration = configuration.javaClass
                 .getField("windowConfiguration")
                 .get(configuration)
-            val rotation = windowConfiguration?.javaClass
+            windowConfiguration?.javaClass
                 ?.getMethod("getRotation")
                 ?.invoke(windowConfiguration) as? Int
-            if (rotation != null) {
-                rotations.add(rotation)
-            }
         }
 
         if (rotations.isNotEmpty()) {
             reportedRotations = rotations
         }
+        reportedRotationSources = sources.joinToString(" ")
         if (metricsWidth > 0 && metricsHeight > 0) {
             realScreenWidth = metricsWidth
             realScreenHeight = metricsHeight
