@@ -1,6 +1,5 @@
 package io.relimus.zflow.xposed.hook
 
-import android.view.ViewGroup
 import io.relimus.zflow.gesture.SwipeProgressZone
 import io.relimus.zflow.xposed.ui.radial.RadialTrace
 import java.lang.ref.WeakReference
@@ -62,8 +61,7 @@ internal class GestureRecovery(
         try {
             activeView?.animate()?.cancel()
 
-            (activeView?.parent as? ViewGroup)
-                ?.removeView(activeView)
+            activeView?.let { detachFromParent(it) }
         } catch (_: Throwable) {
         }
 
@@ -74,8 +72,7 @@ internal class GestureRecovery(
             ) {
                 dismissingView.animate().cancel()
 
-                (dismissingView.parent as? ViewGroup)
-                    ?.removeView(dismissingView)
+                detachFromParent(dismissingView)
             }
         } catch (_: Throwable) {
         }

@@ -34,6 +34,18 @@ public data class DropTargetPosition(
  *    当前方向的物理尺寸算，不经过旋转换算，触发区永远在物理右上角，
  *    与视觉位置的换算误差解耦。
  *
+ * 真机复验说明第 1、2 条不够：7795738 四来源判定后提示框仍
+ * 落相邻角（充电口右→左上、充电口左→右下），这是「摆在父
+ * 容器右上角、未做旋转补偿、被合成器转 ±90°」的落点，不是
+ * 猜错 180° 的对角落点。只要视觉位置还挂在父容器里靠报告
+ * 旋转选角，HyperOS recents 上下文里来源一致地给不出可用值
+ * 时就会重演。所以横屏视觉位置改走第 4 条：
+ * 4. [anchoredTopRightScreenRect]：提示框挂独立窗口、由
+ *    WindowManager 以 gravity=TOP|RIGHT 在显示（raw）坐标系锚定
+ *    右上角，系统随显示旋转重新锚定；落点公式的输入里根本没有
+ *    旋转，ROTATION_90 / 270 两侧与竖屏是同一条公式。第 1、2 条
+ *    只保留给 overlay 挂载失败时的父容器兜底与诊断对照。
+ *
  * 旋转常量与 android.view.Surface.ROTATION_* 的数值一致（0/1/2/3），
  * 调用方直接传 Display.rotation 即可。
  */
@@ -198,8 +210,35 @@ public object DropTargetGeometry {
         marginRight: Int,
         marginTop: Int,
         extra: Int,
+    ): DropTargetRect = anchoredTopRightScreenRect(
+        displayWidth = physicalWidth,
+        targetWidth = targetWidth,
+        targetHeight = targetHeight,
+        marginRight = marginRight,
+        marginTop = marginTop,
+        extra = extra,
+    )
+
+    /**
+     * 独立窗口以 gravity=TOP|RIGHT、x=[marginRight]、y=[marginTop]
+     * 锚定后，提示框在显示（raw）坐标系中的矩形，[extra] 为外扩量。
+     *
+     * [displayWidth] 是当前方向的显示宽（横屏 2400、竖屏 1080 这类），
+     * 已经包含方向信息，所以公式不需要、也不接受旋转参数：
+     * ROTATION_90 与 ROTATION_270 的显示宽相同，落点必然相同，
+     * 不存在「未补偿/猜错旋转落到相邻角」的输入。WindowManager 负责
+     * 在旋转时把窗口重新锚到用户看到的右上角；这里算出的矩形
+     * 同时是命中矩形的期望值，可与 getLocationOnScreen 实测对照。
+     */
+    public fun anchoredTopRightScreenRect(
+        displayWidth: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        marginRight: Int,
+        marginTop: Int,
+        extra: Int = 0,
     ): DropTargetRect {
-        val right = physicalWidth - marginRight
+        val right = displayWidth - marginRight
         return DropTargetRect(
             left = right - targetWidth - extra,
             top = marginTop - extra,
@@ -207,4 +246,23 @@ public object DropTargetGeometry {
             bottom = marginTop + targetHeight + extra,
         )
     }
+
+    /**
+     * 由提示框实测屏幕位置（getLocationOnScreen，显示坐标系）
+     * 扩出的命中矩形。overlay 窗口的实测位置与 raw 坐标同系
+     * （轮盘悬浮窗已用同一换算推入 raw 坐标），命中直接用它，
+     * 视觉落点与触发区永远重合，不再各算一套。
+     */
+    public fun hitRectAroundScreenLocation(
+        locationX: Int,
+        locationY: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        extra: Int,
+    ): DropTargetRect = DropTargetRect(
+        left = locationX - extra,
+        top = locationY - extra,
+        right = locationX + targetWidth + extra,
+        bottom = locationY + targetHeight + extra,
+    )
 }

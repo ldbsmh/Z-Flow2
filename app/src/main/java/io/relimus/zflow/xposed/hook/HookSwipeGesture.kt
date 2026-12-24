@@ -470,7 +470,9 @@ object HookSwipeGesture {
         callbackGate.reset()
         gestureGeneration += 1L
 
-        // 热重载时清理手势运行态，避免旧状态残留
+        // 热重载时清理手势运行态，避免旧状态残留；
+        // 横屏提示框是独立悬浮窗，只清引用会让它常驻屏幕，必须摘窗。
+        HintOverlayWindow.detachAll()
         hintView = null
         dismissingHintView = null
         dropTargetShowing = false

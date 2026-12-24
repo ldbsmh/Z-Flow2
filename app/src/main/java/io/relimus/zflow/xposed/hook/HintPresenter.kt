@@ -167,11 +167,25 @@ internal class HintPresenter(
         val existing =
             host.hintView
 
-        if (
+        /*
+         * 复用条件按宿主分：横屏提示框挂在独立悬浮窗上
+         * （HintOverlayWindow，gravity 锚定右上角），与 recents
+         * 父容器无关；竖屏仍是父容器子 View，要求同父容器。
+         * 横屏旧提示框若是 overlay 失败时的父容器兜底，这里不
+         * 复用、走重建，顺带重试 overlay 挂载。
+         */
+        val existingReusable =
             existing != null &&
-            existing.isAttachedToWindow &&
-            existing.parent === parent
-        ) {
+                existing.isAttachedToWindow &&
+                when (requiredMode) {
+                    GestureDisplayMode.LANDSCAPE ->
+                        HintOverlayWindow.isHosted(existing)
+
+                    else ->
+                        existing.parent === parent
+                }
+
+        if (existing != null && existingReusable) {
             activateDisplayMode(
                 requiredMode,
                 context
@@ -202,8 +216,7 @@ internal class HintPresenter(
         if (existing != null) {
             existing.animate().cancel()
 
-            (existing.parent as? ViewGroup)
-                ?.removeView(existing)
+            detachFromParent(existing)
 
             if (host.hintView === existing) {
                 host.hintView = null
@@ -213,8 +226,7 @@ internal class HintPresenter(
         host.dismissingHintView?.let {
             it.animate().cancel()
 
-            (it.parent as? ViewGroup)
-                ?.removeView(it)
+            detachFromParent(it)
         }
 
         host.dismissingHintView = null
@@ -248,13 +260,36 @@ internal class HintPresenter(
                 scaleY = 0.92f
             }
 
-        parent.addView(
-            target,
-            ViewGroup.LayoutParams(
-                size,
-                size
+        /*
+         * 横屏挂独立悬浮窗、gravity=TOP|RIGHT 系统锚定右上角
+         * （Bug2：父容器右上角未经旋转补偿会被合成器转到相邻角，
+         * 见 HintOverlayWindow 坐标链说明）。overlay 挂载失败
+         * 或竖屏时退回父容器子 View，竖屏行为与以前完全一致。
+         */
+        val marginRight =
+            host.dp(context, 16f)
+
+        val marginTop =
+            host.dp(context, 16f)
+
+        val overlayAttached =
+            requiredMode == GestureDisplayMode.LANDSCAPE &&
+                HintOverlayWindow.attach(
+                    view = target,
+                    sizePx = size,
+                    marginRightPx = marginRight,
+                    marginTopPx = marginTop
+                )
+
+        if (!overlayAttached) {
+            parent.addView(
+                target,
+                ViewGroup.LayoutParams(
+                    size,
+                    size
+                )
             )
-        )
+        }
 
         activateDisplayMode(
             requiredMode,
@@ -271,7 +306,8 @@ internal class HintPresenter(
         host.debugLog(
             "SHOW_HINT_ADDED " +
                 "target=${host.identity(target)} " +
-                "parent=${host.identity(parent)} "
+                "parent=${host.identity(parent)} " +
+                "overlayAttached=$overlayAttached"
         )
 
         target.post {
@@ -298,10 +334,17 @@ internal class HintPresenter(
                 )
                 .start()
 
-            host.debugLog(
-                "SHOW_HINT_POSITIONED " +
-                    "mode=$requiredMode " +
+            /*
+             * 坐标链诊断常开（miniLog / ZFlowMini，每次展示一行）：
+             * debugLog 默认关闭，上一轮真机只看到落点不对、拿不到
+             * 各来源原值。这一行包含宿主与 LayoutParams、实测屏幕
+             * 位置、命中矩形、旋转各来源原值、真实屏幕与父容器
+             * 尺寸，足够判定落点在哪一级偏离右上角。
+             */
+            host.miniLog(
+                "hint positioned mode=$requiredMode " +
                     "xy=(${target.x},${target.y}) " +
+                    "parentSize=${parent.width}x${parent.height} " +
                     "landscape=" +
                     if (requiredMode == GestureDisplayMode.LANDSCAPE) {
                         LandscapeSwipeGestureHandler.debugState()
@@ -454,8 +497,7 @@ internal class HintPresenter(
         ) {
             oldDismissing.animate().cancel()
 
-            (oldDismissing.parent as? ViewGroup)
-                ?.removeView(oldDismissing)
+            detachFromParent(oldDismissing)
         }
 
         host.dismissingHintView = view
