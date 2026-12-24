@@ -20,6 +20,18 @@ public class EngineKeysTest {
         assertEquals(100, EngineKeys.DOCK_STYLE_MAX);
     }
 
+    /** 每个键的完整字面量钉死：改名（含大小写）即红，防止已持久化偏好被静默孤立。 */
+    @Test
+    public void keyLiteralsArePinned() {
+        assertEquals("autoMinimizeOnOpen", EngineKeys.AUTO_MINIMIZE_ON_OPEN);
+        assertEquals("endOnClose", EngineKeys.END_ON_CLOSE);
+        assertEquals("keepEdgeAwake", EngineKeys.KEEP_EDGE_AWAKE);
+        assertEquals("doubleClose", EngineKeys.DOUBLE_CLOSE);
+        assertEquals("hideRecents", EngineKeys.HIDE_RECENTS);
+        assertEquals("landscapeShareWindow", EngineKeys.LANDSCAPE_SHARE_WINDOW);
+        assertEquals("dockStyle", EngineKeys.DOCK_STYLE);
+    }
+
     @Test
     public void keysAreUniqueAndCamelCase() {
         String[] keys = {EngineKeys.AUTO_MINIMIZE_ON_OPEN, EngineKeys.END_ON_CLOSE,

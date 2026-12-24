@@ -9,10 +9,12 @@ local.properties
 # Signing credentials (contains passwords - never commit)
 keystore.properties
 *.keystore.properties
+key.properties
 
 # Signing keystore files (never commit - use CI secrets instead)
 keystore/
 *.jks
+*.keystore
 *.pk8
 *.x509.pem
 

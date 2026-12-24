@@ -1,6 +1,7 @@
 package io.relimus.zflow.contracts;
 
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * 一次开窗请求的值。
@@ -21,6 +22,9 @@ public final class LaunchRequest {
                 case "recent_swipe": return RECENT_SWIPE;
                 case "notification": return NOTIFICATION;
                 case "radial": return RADIAL;
+                case "sidebar": return SIDEBAR;
+                case "tile": return TILE;
+                case "open_api": return OPEN_API;
                 default: return UNKNOWN;
             }
         }
@@ -60,11 +64,18 @@ public final class LaunchRequest {
     public boolean isNotification() { return notification; }
     public Source getSource() { return source; }
 
-    /** 值合法性：包名非空且不像注入、用户非负、任务号 >= -1。 */
+    /**
+     * 合法包名：点分标识符，每段以字母开头、其余为字母/数字/下划线。
+     * 单段（如系统包 "android"）也合法，与现有调用兼容；空段、首尾点、
+     * 数字开头、连字符/斜杠/空白等注入形状一律拒绝。
+     */
+    private static final Pattern PACKAGE_NAME =
+            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*");
+
+    /** 值合法性：包名是合法点分标识符且长度 <= 256、用户非负、任务号 >= -1。 */
     public boolean isValid() {
-        return packageName != null && !packageName.isEmpty()
-                && packageName.length() <= 256
-                && !packageName.contains(" ")
+        return packageName != null && packageName.length() <= 256
+                && PACKAGE_NAME.matcher(packageName).matches()
                 && userId >= 0 && taskId >= -1;
     }
 

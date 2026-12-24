@@ -37,9 +37,50 @@ public class LaunchRequestTest {
     }
 
     @Test
+    public void validityAcceptsRealPackageShapes() {
+        assertTrue(LaunchRequest.app("android", 0, -1, false, null).isValid());
+        assertTrue(LaunchRequest.app("com.example.my_app2", 0, -1, false, null).isValid());
+        assertTrue(LaunchRequest.app("a.b", 0, -1, false, null).isValid());
+        // 恰好 256 字符合法，257 不合法。
+        assertTrue(LaunchRequest.app("a".repeat(256), 0, -1, false, null).isValid());
+        assertFalse(LaunchRequest.app("a".repeat(257), 0, -1, false, null).isValid());
+    }
+
+    @Test
+    public void validityRejectsMalformedPackageNames() {
+        String[] bad = {
+                "1com.example",      // 段以数字开头
+                "com.1example",
+                "_com.example",      // 段以下划线开头
+                ".com.example",      // 首点 / 空段
+                "com.example.",      // 尾点 / 空段
+                "com..example",      // 双点空段
+                "com-example.app",   // 连字符
+                "com/example.app",   // 斜杠注入
+                "com.example;rm",    // 分号注入
+                "com.example app",   // 空白
+                " com.example",      // 首空白不修剪、直接拒绝
+                "com.example\n",
+                "com.例子",           // 非 ASCII
+                ".", "..", " ",
+        };
+        for (String pkg : bad) {
+            assertFalse("应拒绝包名: " + pkg,
+                    LaunchRequest.app(pkg, 0, -1, false, null).isValid());
+        }
+    }
+
+    @Test
     public void sourceMappingAndDefaults() {
         assertEquals(LaunchRequest.Source.POPUP, LaunchRequest.Source.of("popup"));
         assertEquals(LaunchRequest.Source.RECENT_SWIPE, LaunchRequest.Source.of("recent_swipe"));
+        assertEquals(LaunchRequest.Source.NOTIFICATION, LaunchRequest.Source.of("notification"));
+        assertEquals(LaunchRequest.Source.RADIAL, LaunchRequest.Source.of("radial"));
+        assertEquals(LaunchRequest.Source.SIDEBAR, LaunchRequest.Source.of("sidebar"));
+        assertEquals(LaunchRequest.Source.TILE, LaunchRequest.Source.of("tile"));
+        assertEquals(LaunchRequest.Source.OPEN_API, LaunchRequest.Source.of("open_api"));
+        assertEquals(LaunchRequest.Source.UNKNOWN, LaunchRequest.Source.of(""));
+        assertEquals(LaunchRequest.Source.UNKNOWN, LaunchRequest.Source.of("SIDEBAR"));
         assertEquals(LaunchRequest.Source.UNKNOWN, LaunchRequest.Source.of("whatever"));
         assertEquals(LaunchRequest.Source.UNKNOWN, LaunchRequest.Source.of(null));
         assertEquals(LaunchRequest.Source.UNKNOWN,

@@ -98,6 +98,24 @@ extensions.configure<ApplicationExtension> {
     }
 }
 
+// Kotlin jvmTarget 必须与上面的 compileOptions 一致（同受 -Pzflow.jdk17 开关控制），
+// 否则 Kotlin/Java 字节码目标不一致，KGP 会报错或产出混合 class 版本。
+// 纯 JVM 模块（gesture-core 等）保持 17：它们被 D8 消费，且 JDK 17 沙盒要能编译。
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    val jdk17 = providers.gradleProperty("zflow.jdk17").orNull == "true"
+    compilerOptions {
+        jvmTarget.set(
+            if (jdk17) org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+            else org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+        )
+    }
+}
+
+// 全局排除上游 androidx.appcompat：代码里的 androidx.appcompat.* 类
+// （AppCompatActivity/SwitchCompat 等）由 rikkax-appcompat 这个 fork 提供
+// （dev.rikka.rikkax.appcompat:appcompat，包名仍是 androidx.appcompat）。
+// material 与 preference-ktx 会传递依赖上游 appcompat，不排除就会与 fork
+// 重复类、dex 失败。此排除不能删，除非同时去掉 rikkax-appcompat 改回上游。
 configurations.all {
     exclude(group = "androidx.appcompat", module = "appcompat")
 }
@@ -111,10 +129,16 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
 
+    // Xposed 三套 API 并存是双入口设计的必需（见 MainHook 类注释）：
+    // 经典入口 assets/xposed_init 走 de.robv 82（compileOnly，运行时 LSPosed 注入，
+    // 与 manifest 的 xposedminversion=82 对应）；新入口 ZFlowModule 走 libxposed 101
+    // （ncengine 的 module.prop minApiVersion=101）。两条都不能删。
     compileOnly(libs.xposed.api)
     // libxposed API 101：新入口（ZFlowModule）需要实现 XposedModule。
     // 与 ncengine 共用同一份 jar，运行时由 LSPosed 注入，不打包。
     compileOnly(files("../ncengine/libs/libxposed-api-101.0.1.jar"))
+    // EzXHelper 必须 implementation 打包：EzXposed.initZygote/initHandleLoadPackage
+    // 与 finder/util 在被 hook 的进程里运行时执行，宿主进程没有这份类。
     implementation(libs.ezxhelper.core)
     implementation(libs.ezxhelper.api)
 
