@@ -19,10 +19,16 @@ on:
 permissions:
   contents: read
 
+# 同一 ref 的 Release 排队执行、不取消进行中的构建，避免签名构建被中途打断。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build Release APK (JDK 21)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -37,30 +43,49 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
-      # 版本号从 1 开始重新编号：使用本仓库的构建序号 BUILD_NUMBER。
-      # BUILD_NUMBER 由 VERSION_OFFSET 把 github.run_number 归一到 1 起算，
-      # 这样即使之前已有若干次 Actions 运行，本次改动后的第一个包也是 1。
+      # 显式安装 Android SDK（与 Verify.yml 相同的包），不依赖 runner 镜像预装版本。
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+
+      # versionCode 单调方案：100000 + run_number。
+      # 旧方案为 max(1, run_number - VERSION_OFFSET)，OFFSET >= 0 时旧值 <= run_number，
+      # 故新值恒大于旧方案在同一 run 产出的值（差 >= 100000），且随 run_number 单调递增；
+      # 不再依赖 vars.VERSION_OFFSET，也不会因钳制到 1 出现多个包共用同一 versionCode。
+      # versionName 与 versionCode 解耦，保持 1.0.<run_number> 的可读编号。
       - name: Resolve build number
         id: ver
         env:
           RUN_NUMBER: ${{ github.run_number }}
-          # 首次启用本方案时，把 VERSION_OFFSET 设为「当前 run_number - 1」，
-          # 使本次构建的 BUILD_NUMBER 正好等于 1；之后无需再改。
-          VERSION_OFFSET: ${{ vars.VERSION_OFFSET }}
         run: |
           set -eu
-          OFFSET="${VERSION_OFFSET:-0}"
-          BUILD_NUMBER=$(( RUN_NUMBER - OFFSET ))
-          if [ "$BUILD_NUMBER" -lt 1 ]; then
-            BUILD_NUMBER=1
-          fi
-          VERSION_NAME="1.0.${BUILD_NUMBER}"
-          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          VERSION_CODE=$(( 100000 + RUN_NUMBER ))
+          VERSION_NAME="1.0.${RUN_NUMBER}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "versionCode=${BUILD_NUMBER}  versionName=${VERSION_NAME}"
+          echo "build_number=${RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "versionCode=${VERSION_CODE}  versionName=${VERSION_NAME}"
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+
+      # 构建 release 前先跑测试（与 Verify.yml 相同的 Python + 各模块单测清单）。
+      # 放在解码 keystore 之前：测试失败时不接触签名密钥，缩短密钥暴露窗口。
+      - name: Architecture and storage regression
+        run: |
+          python3 tests/verify_architecture.py
+          python3 tests/verify_jvm_boundary.py
+          python3 -m unittest discover -s tests -p 'test_verify_architecture.py'
+          python3 tests/storage_audit_regression_test.py
+
+      - name: Core, adapter and app unit tests
+        run: |
+          ./gradlew :foundation:test :contracts:test :window-core:test :gesture-core:test \
+            :audio-core:test :zflow-core:test :diagnostics-core:test \
+            :ncengine:testDebugUnitTest :app:testDebugUnitTest \
+            :app:verifyFeatureBoundaries --stacktrace
 
       # 从 Secret 解码签名密钥（keystore 不入库，只存在 GitHub Secrets）
       # PR 构建不接触签名密钥：同仓库分支的 PR 代码未合并，不能让它读到 keystore。
@@ -100,12 +125,12 @@ jobs:
           fi
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             ./gradlew assembleRelease --stacktrace \
-              -PzflowVersionCode=${{ steps.ver.outputs.build_number }} \
+              -PzflowVersionCode=${{ steps.ver.outputs.version_code }} \
               -PzflowVersionName=${{ steps.ver.outputs.version_name }}
           else
             ./gradlew assembleRelease --stacktrace \
               -Pzflow.requireSigning=true \
-              -PzflowVersionCode=${{ steps.ver.outputs.build_number }} \
+              -PzflowVersionCode=${{ steps.ver.outputs.version_code }} \
               -PzflowVersionName=${{ steps.ver.outputs.version_name }}
           fi
 
@@ -144,7 +169,7 @@ jobs:
             echo ""
             echo "| 项目 | 值 |"
             echo "| --- | --- |"
-            echo "| versionCode | ${{ steps.ver.outputs.build_number }} |"
+            echo "| versionCode | ${{ steps.ver.outputs.version_code }} |"
             echo "| versionName | ${{ steps.ver.outputs.version_name }} |"
             echo "| APK | ${{ steps.rename.outputs.apk_name }} |"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -17,7 +17,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -42,6 +42,12 @@ jobs:
             :audio-core:test :zflow-core:test :diagnostics-core:test \
             :ncengine:testDebugUnitTest :app:testDebugUnitTest \
             :app:verifyFeatureBoundaries :app:assembleDebug --stacktrace
+      # 无签名 release 构建：只验证 R8/资源收缩等 release 编译链路，不传 requireSigning、
+      # 不接触 keystore，产物不上传（正式签名包只由 Release workflow 产出）。
+      # compileDebugAndroidTestKotlin 保证 androidTest 源码可编译，避免仪器测试长期腐烂。
+      - name: Release build (unsigned) and androidTest compile
+        run: |
+          ./gradlew :app:assembleRelease :app:compileDebugAndroidTestKotlin --stacktrace
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
