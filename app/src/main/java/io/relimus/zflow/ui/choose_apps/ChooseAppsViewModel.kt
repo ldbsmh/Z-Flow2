@@ -102,6 +102,13 @@ class ChooseAppsViewModel(application: Application) : AndroidViewModel(applicati
                 .getOrDefault(emptyList())
                 .forEach { list.add(it) }
         }
+        // 同一应用可能有多个 launcher 入口，列表按 (包名, 用户) 去重，
+        // 否则全选会把同一应用写多遍。
+        val deduped = list.distinctBy {
+            it.applicationInfo.packageName to UserHandle.getUserId(it.user, it.applicationInfo.uid)
+        }
+        list.clear()
+        list.addAll(deduped)
         list.sortWith { o1, o2 ->
             Collator.getInstance().compare(
                 o1.applicationInfo.loadLabel(pm),

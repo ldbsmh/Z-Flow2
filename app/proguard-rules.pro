@@ -24,6 +24,9 @@
 -keep class io.relimus.zflow.bean.MotionEventBean {*;}
 # 不混淆需要hook的类
 -keep class io.relimus.zflow.xposed.hook.MainHook {*;}
+# libxposed 新入口只登记在 META-INF/xposed/java_init.list 里靠反射加载，
+# 没有 keep 会被 R8 整个裁掉，release 包 Hook 静默失效。
+-keep class io.relimus.zflow.xposed.hook.ZFlowModule {*;}
 -keep class io.relimus.zflow.xposed.hook.utils.HookTest {*;}
 #避免对AIDL混淆
 -keep class * implements android.os.IInterface {*;}

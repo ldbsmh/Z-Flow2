@@ -1,6 +1,7 @@
 package io.relimus.zflow.room
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
@@ -12,7 +13,9 @@ import androidx.room.PrimaryKey
  * 需要调整顺序时使用 [DatabaseRepository.updateFreeFormSort]：它在单个
  * 事务里先校验快照未过期，再整体写入新顺序，避免主键与排序互相覆盖。
  */
-@Entity
+// (packageName, userId) 唯一：一个应用在同一用户下只能收藏一次。
+// 以前无唯一约束，全选时多入口应用会写入重复行，之后排序校验永远失败。
+@Entity(indices = [Index(value = ["packageName", "userId"], unique = true)])
 class FreeFormAppsEntity(
     // 稳定主键：迁移 7->8 后由原 sortNum 值继承而来，新行自增
     @PrimaryKey(autoGenerate = true)
