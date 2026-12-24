@@ -28,8 +28,12 @@ public final class WindowRecoveryPolicy {
         public boolean needsReadinessCheck(){return !readyRechecked;}
         public boolean becameReady(){
             if(readyRechecked)return false;
-            readyRechecked=true;
+            // Readiness arriving while ordinary retries are still running must not spend
+            // the one recheck: those retries will observe it themselves. Only once the
+            // waits are exhausted does this become the last chance to restart recovery,
+            // and only then is the recheck consumed.
             if(waits<=MAX_ATTEMPTS)return false;
+            readyRechecked=true;
             resetWaits();return true;
         }
     }

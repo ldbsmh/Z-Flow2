@@ -38,9 +38,13 @@ final class AppCatalog {
         return raster(c,new AdaptiveIconDrawable(new ColorDrawable(Color.WHITE),new InsetDrawable(new BitmapDrawable(c.getResources(),bitmap),.18f)));
     }
     static Drawable icon(Context c,String pkg,Drawable original){
-        if(!dev.local.sunwindowdemo.features.iconlayers.IconAssets.ready())return new ColorDrawable(Color.TRANSPARENT);
-        Drawable adapted=dev.local.sunwindowdemo.features.iconlayers.IconAssets.colored(c,pkg);
-        return normalized(c,adapted!=null?adapted:original);
+        // 图标适配未就绪（当前桩 ready() 恒 false）时回退系统原图标，
+        // 不能返回透明占位——扇区/菜单里会是一排看不见的图标。
+        Drawable adapted=dev.local.sunwindowdemo.features.iconlayers.IconAssets.ready()
+            ?dev.local.sunwindowdemo.features.iconlayers.IconAssets.colored(c,pkg):null;
+        Drawable chosen=adapted!=null?adapted:original;
+        if(chosen==null)return new ColorDrawable(Color.TRANSPARENT);
+        return normalized(c,chosen);
     }
     /** Menu/open-wait use the same original or colour-adapted artwork, never Monet. */
     static Drawable windowIcon(Context c,String pkg,Drawable original){return icon(c,pkg,original);}

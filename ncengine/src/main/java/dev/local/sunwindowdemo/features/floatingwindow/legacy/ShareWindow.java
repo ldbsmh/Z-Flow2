@@ -45,7 +45,8 @@ final class ShareWindow {
         if(intent==null||installerIntent(intent)||intent.hasCategory(Intent.CATEGORY_HOME))return false;
         return Intent.ACTION_SEND.equals(intent.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction());
     }
-    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log){
+    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log,
+            java.util.List<XposedInterface.HookHandle> rollback){
         java.util.List<XposedInterface.HookHandle> handles=new java.util.ArrayList<>();
         try{
             ClassLoader loader=a.task.getClassLoader();
@@ -128,6 +129,7 @@ final class ShareWindow {
                 }
                 }finally{if(previousForeground==null)engine.launchForeground.remove();else engine.launchForeground.set(previousForeground);}
             }));
+            rollback.addAll(handles);
             log.accept("SHARE_WINDOW_READY inter-app source/result/URI chain preserved");
         }catch(Throwable error){for(XposedInterface.HookHandle handle:handles)try{handle.unhook();}catch(Throwable ignored){}log.accept("SHARE_WINDOW_UNAVAILABLE "+FrameworkAccess.reason(error));}
     }

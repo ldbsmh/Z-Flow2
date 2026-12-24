@@ -60,6 +60,11 @@ object LandscapeSwipeGestureHandler {
         active = false
         parentUsesNaturalCoordinates = false
 
+        // 旋转/尺寸一并清掉，避免下一轮横屏沿用上一轮的坐标系判定。
+        reportedRotation = Surface.ROTATION_0
+        effectiveRotation = FALLBACK_LANDSCAPE_ROTATION
+        realScreenWidth = 0
+        realScreenHeight = 0
         naturalWidth = 0
         naturalHeight = 0
 
@@ -215,21 +220,32 @@ object LandscapeSwipeGestureHandler {
                 .coerceAtLeast(0)
 
         /*
-         * 当前设备：
+         * 按当前 effectiveRotation 把「物理横屏右上角」换算回自然坐标系，
+         * 与 updateHitRects 的 convertedScreenRect 用同一套映射：
          *
-         * 自然竖屏右下角
-         *      ↓ ROTATION_270
-         * 物理横屏右上角
+         * ROTATION_270：自然右下角 → 物理右上角（当前设备的映射）
+         * ROTATION_90 ：自然左上角 → 物理右上角
+         * ROTATION_180：自然左下角 → 物理右上角
+         * ROTATION_0  ：自然右上角 → 物理右上角
+         *
+         * 以前这里写死 ROTATION_270 的右下角，设备转到 ROTATION_90 时
+         * 提示框会落到物理左下角。
          */
-        val targetNaturalX =
-            naturalWidth -
-                target.width -
-                marginTop
+        val (targetNaturalX, targetNaturalY) = when (effectiveRotation) {
+            Surface.ROTATION_90 ->
+                marginTop to marginRight
 
-        val targetNaturalY =
-            naturalHeight -
-                target.height -
-                marginRight
+            Surface.ROTATION_180 ->
+                marginRight to
+                    (naturalHeight - target.height - marginTop)
+
+            Surface.ROTATION_270 ->
+                (naturalWidth - target.width - marginTop) to
+                    (naturalHeight - target.height - marginRight)
+
+            else ->
+                (naturalWidth - target.width - marginRight) to marginTop
+        }
 
         target.x =
             targetNaturalX
@@ -331,90 +347,47 @@ object LandscapeSwipeGestureHandler {
             return false
         }
 
-        val rawX = event.rawX
-        val rawY = event.rawY
-        val localX = event.x
-        val localY = event.y
-
-        if (
-            contains(locationScreenRect, rawX, rawY) ||
-            contains(convertedScreenRect, rawX, rawY) ||
-            contains(locationScreenRect, localX, localY) ||
-            contains(convertedScreenRect, localX, localY)
-        ) {
-            return true
+        /*
+         * 单一坐标系命中，不取并集：
+         *
+         * MotionEvent.rawX/rawY 是物理屏幕坐标。父容器用自然坐标系时，
+         * 唯一可信的命中矩形是按 effectiveRotation 换算出的
+         * convertedScreenRect；父容器已是物理坐标系时用
+         * getLocationOnScreen 的 locationScreenRect。
+         *
+         * 以前把 location/converted/natural 三个矩形分别与 raw、local、
+         * 换算后的坐标取并集，镜像角落也会误命中（手指在左下角却判定
+         * 落在右上角提示框内）。local 坐标的原点取决于接收事件的 View，
+         * 不是屏幕坐标，一并弃用。
+         */
+        val hitRect = if (parentUsesNaturalCoordinates) {
+            convertedScreenRect
+        } else {
+            locationScreenRect
         }
-
-        if (
-            contains(naturalRect, rawX, rawY) ||
-            contains(naturalRect, localX, localY)
-        ) {
-            return true
-        }
-
-        val rawNatural =
-            screenToNatural(rawX, rawY)
-
-        if (
-            contains(
-                naturalRect,
-                rawNatural.first,
-                rawNatural.second
-            )
-        ) {
-            return true
-        }
-
-        val localNatural =
-            screenToNatural(localX, localY)
-
-        return contains(
-            naturalRect,
-            localNatural.first,
-            localNatural.second
-        )
-    }
-
-    private fun screenToNatural(
-        screenX: Float,
-        screenY: Float
-    ): Pair<Float, Float> {
-        if (!parentUsesNaturalCoordinates) {
-            return screenX to screenY
-        }
-
-        return when (effectiveRotation) {
-            Surface.ROTATION_90 -> {
-                screenY to
-                    (naturalHeight - screenX)
-            }
-
-            Surface.ROTATION_270 -> {
-                (naturalWidth - screenY) to
-                    screenX
-            }
-
-            Surface.ROTATION_180 -> {
-                (naturalWidth - screenX) to
-                    (naturalHeight - screenY)
-            }
-
-            else -> {
-                screenX to screenY
-            }
-        }
+        return contains(hitRect, event.rawX, event.rawY)
     }
 
     private fun updateEffectiveRotation() {
         effectiveRotation =
             when (reportedRotation) {
+                // 报告了明确旋转就以它为准（90/180/270 各选各的映射，
+                // 不能一律当 270）。
                 Surface.ROTATION_90,
+                Surface.ROTATION_180,
                 Surface.ROTATION_270 -> {
                     reportedRotation
                 }
 
                 else -> {
-                    FALLBACK_LANDSCAPE_ROTATION
+                    // 报告 ROTATION_0 但真实屏幕是横屏：Quickstep 在横屏
+                    // 应用里仍报 0 的设备怪癖，此时 Surface 映射实测为
+                    // ROTATION_270；真实屏幕也是竖屏则就是 ROTATION_0。
+                    if (realScreenWidth > realScreenHeight) {
+                        FALLBACK_LANDSCAPE_ROTATION
+                    } else {
+                        Surface.ROTATION_0
+                    }
                 }
             }
     }

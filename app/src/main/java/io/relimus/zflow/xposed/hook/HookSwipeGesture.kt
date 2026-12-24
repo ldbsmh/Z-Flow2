@@ -833,6 +833,9 @@ object HookSwipeGesture {
         override var releaseInDropTarget: Boolean
             get() = this@HookSwipeGesture.releaseInDropTarget
             set(value) { this@HookSwipeGesture.releaseInDropTarget = value }
+        override var hintCommittedThisGesture: Boolean
+            get() = this@HookSwipeGesture.hintCommittedThisGesture
+            set(value) { this@HookSwipeGesture.hintCommittedThisGesture = value }
         override var hintView: View?
             get() = this@HookSwipeGesture.hintView
             set(value) { this@HookSwipeGesture.hintView = value }
@@ -911,6 +914,8 @@ object HookSwipeGesture {
             set(value) { this@HookSwipeGesture.lastProgressZone = value }
         override val radialController: RadialGestureController
             get() = this@HookSwipeGesture.radialController
+        override val miniLaunchScheduler: MiniLaunchScheduler
+            get() = this@HookSwipeGesture.miniLaunchScheduler
 
         override fun debugLog(message: String) = this@HookSwipeGesture.debugLog(message)
         override fun stateSnapshot(): String = this@HookSwipeGesture.stateSnapshot()

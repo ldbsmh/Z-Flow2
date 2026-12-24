@@ -29,6 +29,35 @@ public class RotationGateTest {
     }
 
     @Test
+    public void nullSignatureCanBecomeStable() {
+        RotationGate gate = new RotationGate();
+        gate.begin(1000);
+        assertFalse("第一次 null 签名只记时间", gate.sample(1100, true, null));
+        assertFalse("不足 64ms", gate.sample(1163, true, null));
+        assertTrue("null 签名稳定 64ms 即就绪，不必等 3 秒超时", gate.sample(1164, true, null));
+        assertFalse(gate.expired(1164));
+    }
+
+    @Test
+    public void nullAndValueSignaturesRestartStability() {
+        RotationGate gate = new RotationGate();
+        gate.begin(0);
+        assertFalse(gate.sample(10, true, null));
+        assertFalse("null 变为有值重新计时", gate.sample(80, true, "sig"));
+        assertFalse(gate.sample(120, true, "sig"));
+        assertTrue(gate.sample(144, true, "sig"));
+        gate.defer(200);
+        assertFalse("defer 后 null 重新计时", gate.sample(210, true, null));
+        assertFalse(gate.sample(270, true, null));
+        assertTrue(gate.sample(274, true, null));
+        gate.begin(1000);
+        assertFalse(gate.sample(1010, true, "sig"));
+        assertFalse("有值变为 null 重新计时", gate.sample(1080, true, null));
+        assertFalse(gate.sample(1140, true, null));
+        assertTrue(gate.sample(1144, true, null));
+    }
+
+    @Test
     public void expirationAndGeneration() {
         RotationGate gate = new RotationGate();
         gate.begin(1000);

@@ -158,6 +158,14 @@ internal class RadialMenuView(context: Context) : View(context) {
     private val settleHandler = Handler(Looper.getMainLooper())
     private val settleRunnable = Runnable { settleEntry() }
 
+    /**
+     * 本窗口 apply 桌面模糊时拿到的代次令牌（控制器写入）。
+     *
+     * detach 时带令牌清模糊：退场动画期间新轮盘可能已经 apply 了新模糊，
+     * 本 View 迟到的 detach 只能清自己那一代，清不掉新轮盘的。
+     */
+    internal var backdropGeneration: Long = 0L
+
     var selectedIndex: Int? = null
         private set
 
@@ -257,6 +265,15 @@ internal class RadialMenuView(context: Context) : View(context) {
             return
         }
         val start = exitProgress
+        // cancel 会依次触发 onAnimationCancel + onAnimationEnd，结束回调只许跑一次：
+        // 它负责摘窗口，跑两次会把代次/模糊清理时序搅乱。
+        var finished = false
+        val finishOnce = {
+            if (!finished) {
+                finished = true
+                onFinished?.invoke()
+            }
+        }
         motionAnimator = ValueAnimator.ofFloat(start, 1f).apply {
             duration = (RadialMotion.EXIT_DURATION_MS * (1f - start)).toLong().coerceAtLeast(80L)
             interpolator = LinearInterpolator()
@@ -265,9 +282,8 @@ internal class RadialMenuView(context: Context) : View(context) {
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    onFinished?.invoke()
-                }
+                override fun onAnimationEnd(animation: Animator) = finishOnce()
+                override fun onAnimationCancel(animation: Animator) = finishOnce()
             })
             start()
         }
@@ -339,8 +355,10 @@ internal class RadialMenuView(context: Context) : View(context) {
          * 最后一道保险：模糊挂在桌面视图树上，与轮盘窗口不是同一个对象。
          * 只要窗口是被外部摘掉的（退场动画被打断、进程状态异常），这里就得负责恢复，
          * 否则桌面会一直糊着，而且用户没有任何入口能让它恢复。
+         * 带代次令牌清：本 View 退场期间新轮盘若已 apply 新模糊，
+         * 这次迟到的 detach 不能把新轮盘的模糊一起清掉。
          */
-        RadialBackdrop.clear("view detached")
+        RadialBackdrop.clear("view detached", backdropGeneration)
         super.onDetachedFromWindow()
     }
 

@@ -47,10 +47,23 @@ internal object RadialMenuController {
         "com.android.launcher3",
     )
 
-    private class MenuWindow(val view: RadialMenuView, val ownership: Generation.Ownership)
+    private class MenuWindow(val view: RadialMenuView, val ownership: Generation.Ownership) {
+        /** 本窗口的桌面模糊代次令牌，摘窗时带令牌清模糊（见 RadialBackdrop）。 */
+        var backdropGeneration: Long = 0L
+    }
 
     private val windowGeneration = Generation()
     private var activeMenu: MenuWindow? = null
+
+    /**
+     * 正在退场动画中的旧窗口及其摘除动作。
+     *
+     * dismiss() 非 immediate 时窗口要等动画结束才摘；这期间开新轮盘，
+     * 旧窗口必须立刻摘掉，不能和新轮盘叠在屏幕上，也不能让它迟到的
+     * detach/结束回调触碰新轮盘的模糊（代次校验负责后者，这里负责前者）。
+     */
+    private var exitingMenu: MenuWindow? = null
+    private var exitingDetach: (() -> Unit)? = null
     private val view: RadialMenuView?
         get() = activeMenu?.view
     private var windowRef: WeakReference<android.view.WindowManager>? = null
@@ -60,15 +73,16 @@ internal object RadialMenuController {
     private var items: List<RadialItem> = emptyList()
     private val hostLocation = IntArray(2)
 
+    /*
+     * 图标缓存淘汰时**不 recycle**：被淘汰的 Bitmap 可能正被当前/退场中的
+     * 轮盘 View 持有并绘制（items 里存的是同一对象），recycle 后绘制会
+     * 抛 "trying to use a recycled bitmap" 或画出空白。只丢引用，
+     * 等 View 也不再持有后由 GC 回收；缓存有上限，内存不会失控。
+     */
     private val iconCache = Collections.synchronizedMap(
         object : LinkedHashMap<String, Bitmap>(ICON_CACHE_LIMIT, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean {
-                if (size > ICON_CACHE_LIMIT) {
-                    eldest.value.recycle()
-                    return true
-                }
-                return false
-            }
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean =
+                size > ICON_CACHE_LIMIT
         }
     )
 
@@ -183,7 +197,10 @@ internal object RadialMenuController {
          * 轮盘现在只会挂在独立悬浮窗里，不在这棵被模糊的视图树中，
          * 所以「糊桌面」不会连轮盘一起糊。
          */
-        RadialBackdrop.apply(context.resources.displayMetrics.density, backdropRoot)
+        val backdropGeneration =
+            RadialBackdrop.apply(context.resources.displayMetrics.density, backdropRoot)
+        window.backdropGeneration = backdropGeneration
+        menu.backdropGeneration = backdropGeneration
 
         menu.isClickable = false
         menu.isFocusable = false
@@ -328,20 +345,39 @@ internal object RadialMenuController {
 
     fun dismiss(immediate: Boolean = false, onFinished: (() -> Unit)? = null) {
         val window = activeMenu
-        val windowManager = windowRef?.get()
-        window?.ownership?.stopResults()
-        activeMenu = null
-        windowRef = null
-        items = emptyList()
         if (window == null) {
-            // 也作废已进入退场动画的旧窗口，避免迟到的结束回调触碰下一代。
-            windowGeneration.invalidate()
-            RadialBackdrop.clear("no_view")
+            if (immediate) {
+                /*
+                 * 没有活动窗口但可能有退场动画中的旧窗口（开新轮盘走的就是这里）：
+                 * 立刻把旧窗口摘掉，不能让它和新轮盘叠在一起。
+                 * 摘除动作内部有代次校验，不会清掉之后新轮盘的模糊。
+                 */
+                forceDetachExiting()
+                RadialBackdrop.clear("no_view")
+            } else if (exitingMenu == null) {
+                // 什么都没有：作废代次并兜底清模糊，避免迟到回调触碰下一代。
+                windowGeneration.invalidate()
+                RadialBackdrop.clear("no_view")
+            }
+            // 非 immediate 且旧窗口正在退场：让它自己播完摘除，
+            // 不要在这里 invalidate/clear，否则会提前摘掉退场中的模糊，
+            // 还会让旧窗口的结束回调永远不触发。
             onFinished?.invoke()
             return
         }
+        val windowManager = windowRef?.get()
+        window.ownership.stopResults()
+        activeMenu = null
+        windowRef = null
+        items = emptyList()
+        // 新窗口开始退场前，先把更旧的退场窗口摘掉，屏幕上最多留一个退场中的。
+        if (exitingMenu !== window) forceDetachExiting()
         val menu = window.view
         val detach = {
+            if (exitingMenu === window) {
+                exitingMenu = null
+                exitingDetach = null
+            }
             window.ownership.finish(
                 release = {
                     if (windowManager != null) {
@@ -349,8 +385,12 @@ internal object RadialMenuController {
                     }
                 },
                 onCurrentFinished = {
-                    // 旧窗口仍要摘掉；只有仍拥有模糊的这一代可以清模糊和通知完成。
-                    RadialBackdrop.clear(if (immediate) "immediate" else "dismiss")
+                    // 只有仍是当前代次的窗口可以清模糊和通知完成；
+                    // 带令牌再校验一层，旧窗口摘除绝不清新轮盘的模糊。
+                    RadialBackdrop.clear(
+                        if (immediate) "immediate" else "dismiss",
+                        window.backdropGeneration,
+                    )
                     onFinished?.invoke()
                 },
             )
@@ -360,15 +400,30 @@ internal object RadialMenuController {
             detach()
             return
         }
+        exitingMenu = window
+        exitingDetach = detach
         menu.animateOut(detach)
     }
 
-    /** 进程内缓存图标位图的总入口，便于热重载时清理。 */
+    /** 立刻摘除退场动画中的旧窗口（幂等，摘除动作内部有代次校验）。 */
+    private fun forceDetachExiting() {
+        val detach = exitingDetach ?: return
+        exitingMenu = null
+        exitingDetach = null
+        detach()
+    }
+
+    /**
+     * 进程内缓存图标位图的总入口，便于热重载时清理。
+     *
+     * 不 recycle：缓存里的 Bitmap 可能正被活动/退场中的轮盘绘制，
+     * 只丢引用，等 View 释放后由 GC 回收。
+     */
     fun clearIconCache() {
         synchronized(iconCache) {
-            iconCache.values.forEach { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() }
             iconCache.clear()
         }
+        resolvedAppCache.clear()
     }
 
     // ===== 数据 =====
@@ -389,10 +444,26 @@ internal object RadialMenuController {
      * 事件会在 InputDispatcher 侧堆积。命中缓存可以把这份成本摊到第一次之外。
      *
      * TTL 取 3 秒：既能让连续两次手势复用，又不至于让用户改完名单后长时间看不到变化。
+     *
+     * 空名单和 Provider 失败也缓存（TTL 更短）：以前只有非空名单进缓存，
+     * 没配收藏 / Provider 被拒时每条手势都要同步跑两趟 Binder + 最近任务解析，
+     * 正好卡在输入回调里。空名单 2 秒、失败 1 秒退避，既挡住热路径重复查询，
+     * 用户刚配好名单 / Provider 刚恢复时也不会等太久。
      */
     private var cachedFavorites: List<Favorite> = emptyList()
     private var cachedFavoritesAt = 0L
+    private var cachedFavoritesTtlMs = 0L
+    private var cachedFailureReason: String? = null
+    private var hasCachedFavorites = false
     private const val FAVORITES_TTL_MS = 3_000L
+    private const val EMPTY_FAVORITES_TTL_MS = 2_000L
+    private const val FAILED_FAVORITES_TTL_MS = 1_000L
+
+    /** 一次名单查询的结果：条目 + 失败原因（null 表示成功，含「确实没配」）。 */
+    private data class FavoritesResult(
+        val items: List<Favorite>,
+        val failureReason: String?,
+    )
 
     /**
      * 取轮盘条目，顺序为：用户在「轮盘应用」里挑的名单 → 小窗收藏应用 → 最近任务。
@@ -401,38 +472,57 @@ internal object RadialMenuController {
      * 任何一列表（数据库里就是 0 行），纯收藏制在真机上的实际体验是
      * 「从底角上滑毫无反应」。把最近任务当兜底，保证首次使用就能看到东西；
      * 一旦用户配置了任一份名单，就严格按配置来。
+     *
+     * 但 Provider **失败**（拒绝 / Binder 异常 / 返回畸形）时不走最近任务兜底：
+     * 那等于在用户明明配了名单、只是暂时读不到时，打开一排他没配置过的应用，
+     * 误启动代价远大于「这次轮盘不展开 + 提示一声」。只有两份名单都确认
+     * 为空时才退到最近任务。
      */
     private fun loadFavorites(context: Context): List<Favorite> {
         val now = android.os.SystemClock.uptimeMillis()
-        if (cachedFavorites.isNotEmpty() && now - cachedFavoritesAt < FAVORITES_TTL_MS) {
+        if (hasCachedFavorites && now - cachedFavoritesAt < cachedFavoritesTtlMs) {
+            lastFailureReason = cachedFailureReason
             return cachedFavorites
         }
-        val loaded = queryFavorites(context)
-        if (loaded.isNotEmpty()) {
-            cachedFavorites = loaded
-            cachedFavoritesAt = now
+        val result = queryFavorites(context)
+        cachedFavorites = result.items
+        cachedFavoritesAt = now
+        cachedFailureReason = result.failureReason
+        hasCachedFavorites = true
+        cachedFavoritesTtlMs = when {
+            result.items.isNotEmpty() -> FAVORITES_TTL_MS
+            result.failureReason?.startsWith("provider_") == true -> FAILED_FAVORITES_TTL_MS
+            else -> EMPTY_FAVORITES_TTL_MS
         }
-        return loaded
+        lastFailureReason = result.failureReason
+        return result.items
     }
 
-    private fun queryFavorites(context: Context): List<Favorite> {
+    private fun queryFavorites(context: Context): FavoritesResult {
         val radial = loadProviderList(context, FreeformAppsProvider.METHOD_GET_RADIAL_APPS)
-        if (radial.isNotEmpty()) return radial
+        if (radial is ProviderListResult.Loaded) {
+            return FavoritesResult(radial.items, failureReason = null)
+        }
 
         val configured = loadProviderList(context, FreeformAppsProvider.METHOD_GET_APPS)
-        if (configured.isNotEmpty()) return configured
+        if (configured is ProviderListResult.Loaded) {
+            return FavoritesResult(configured.items, failureReason = null)
+        }
+
+        // 任一份名单是「读失败」而不是「确认没配」：不退最近任务，轮盘不展开。
+        val failure = (radial as? ProviderListResult.Failed)?.reason
+            ?: (configured as? ProviderListResult.Failed)?.reason
+        if (failure != null) {
+            RadialTrace.log("favorites provider failed, no recent fallback: $failure")
+            return FavoritesResult(emptyList(), failureReason = failure)
+        }
 
         val recents = loadRecent(context)
         if (recents.isNotEmpty()) {
-            RadialTrace.log(
-                "fallback: recent tasks count=${recents.size} " +
-                    "reason=${lastFailureReason ?: "empty_favorites"}"
-            )
-            lastFailureReason = null
-            return recents
+            RadialTrace.log("fallback: recent tasks count=${recents.size} reason=empty_favorites")
+            return FavoritesResult(recents, failureReason = null)
         }
-        if (lastFailureReason == null) lastFailureReason = "empty_favorites"
-        return emptyList()
+        return FavoritesResult(emptyList(), failureReason = "empty_favorites")
     }
 
     /** 最近任务里的应用（已去重、去自身），只取包名。 */
@@ -456,7 +546,7 @@ internal object RadialMenuController {
             }
             seen.toList()
         }.getOrElse { throwable ->
-            lastFailureReason = "recent_error ${throwable.javaClass.simpleName}"
+            RadialTrace.log("recent tasks failed ${throwable.javaClass.simpleName}")
             emptyList()
         }
         return packages.mapNotNull { pkg ->
@@ -470,13 +560,21 @@ internal object RadialMenuController {
         }
     }
 
+    /** Provider 名单的三种结局必须分开：「没配」和「读失败」后续处理完全不同。 */
+    private sealed interface ProviderListResult {
+        data class Loaded(val items: List<Favorite>) : ProviderListResult
+        data object Empty : ProviderListResult
+        data class Failed(val reason: String) : ProviderListResult
+    }
+
     /**
      * 从 App 进程的 Provider 读名单（`method` 决定读哪一份）。
      *
-     * 失败（Provider 拒绝 / Binder 异常 / 名单为空）一律返回空列表：
-     * 轮盘只是手势的一种呈现，宁可退回下一级来源，也不要在 Launcher 里抛异常。
+     * 失败（Provider 拒绝 / Binder 异常 / 返回畸形）与「用户确实没配」严格区分：
+     * 前者上层不许退到最近任务打开未配置应用，后者才允许兜底。
+     * 任何异常都不往 Launcher 里抛。
      */
-    private fun loadProviderList(context: Context, method: String): List<Favorite> {
+    private fun loadProviderList(context: Context, method: String): ProviderListResult {
         val bundle = runCatching {
             context.contentResolver.call(
                 Uri.parse("content://${FreeformAppsProvider.AUTHORITY}"),
@@ -485,26 +583,29 @@ internal object RadialMenuController {
                 null,
             )
         }.getOrElse { throwable ->
-            lastFailureReason = "provider_error ${throwable.javaClass.simpleName}:${throwable.message}"
-            return emptyList()
+            return ProviderListResult.Failed(
+                "provider_error ${throwable.javaClass.simpleName}:${throwable.message}"
+            )
         }
         if (bundle == null) {
-            lastFailureReason = "provider_null"
-            return emptyList()
+            return ProviderListResult.Failed("provider_null")
         }
         if (ProviderAccess.isDenied(bundle)) {
             // Provider 拒绝（Launcher UID 不在白名单）：必须与「用户没配收藏」区分开，
-            // 否则真机上只会看到「没反应」。
-            lastFailureReason = "provider_denied ${bundle.getString(ProviderAccess.EXTRA_REASON)}"
-            return emptyList()
+            // 否则真机上只会看到「没反应」，还会误退到最近任务。
+            return ProviderListResult.Failed(
+                "provider_denied ${bundle.getString(ProviderAccess.EXTRA_REASON)}"
+            )
+        }
+        if (!bundle.containsKey(FreeformAppsProvider.EXTRA_KEYS)) {
+            return ProviderListResult.Failed("provider_missing_keys")
         }
         val keys = bundle.getStringArray(FreeformAppsProvider.EXTRA_KEYS)?.toList().orEmpty()
         if (keys.isEmpty()) {
-            lastFailureReason = "empty_favorites"
-            return emptyList()
+            return ProviderListResult.Empty
         }
 
-        return keys.take(RadialLayoutSpec.MAX_ITEMS).mapNotNull { key ->
+        val items = keys.take(RadialLayoutSpec.MAX_ITEMS).mapNotNull { key ->
             val parts = key.split('|')
             if (parts.size != 2) {
                 RadialTrace.log("skip malformed key=$key")
@@ -525,7 +626,27 @@ internal object RadialMenuController {
                 icon = resolved?.second,
             )
         }
+        // 配了名单但一条都解析不出来（全是畸形 key）：按失败处理，
+        // 不退最近任务打开未配置应用。
+        if (items.isEmpty()) return ProviderListResult.Failed("provider_no_usable_keys")
+        return ProviderListResult.Loaded(items)
     }
+
+    /**
+     * 应用名称/图标的解析缓存。
+     *
+     * 名单缓存过期后每次展开都要逐个 getApplicationInfo/Label/Icon，
+     * 那是同步跑在输入回调里的 PackageManager Binder 调用；
+     * 名称和图标变化极低频，缓存 30 秒足够。解析失败（应用已卸载等）
+     * 只缓存 3 秒，避免刚装好的应用长时间没图标。条目数封顶防泄漏。
+     */
+    private class CachedResolve(val at: Long, val value: Pair<String, Drawable?>?)
+
+    private val resolvedAppCache =
+        java.util.concurrent.ConcurrentHashMap<String, CachedResolve>()
+    private const val RESOLVE_TTL_MS = 30_000L
+    private const val RESOLVE_FAILED_TTL_MS = 3_000L
+    private const val RESOLVE_CACHE_LIMIT = 64
 
     /**
      * 取应用名称与图标。
@@ -537,11 +658,21 @@ internal object RadialMenuController {
     private fun resolveApp(
         context: Context,
         packageName: String,
-    ): Pair<String, Drawable?>? = runCatching {
-        val pm = context.packageManager
-        val info = pm.getApplicationInfo(packageName, 0)
-        pm.getApplicationLabel(info).toString() to pm.getApplicationIcon(info)
-    }.getOrNull()
+    ): Pair<String, Drawable?>? {
+        val now = android.os.SystemClock.uptimeMillis()
+        resolvedAppCache[packageName]?.let { cached ->
+            val ttl = if (cached.value != null) RESOLVE_TTL_MS else RESOLVE_FAILED_TTL_MS
+            if (now - cached.at < ttl) return cached.value
+        }
+        val resolved = runCatching {
+            val pm = context.packageManager
+            val info = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(info).toString() to pm.getApplicationIcon(info)
+        }.getOrNull()
+        if (resolvedAppCache.size >= RESOLVE_CACHE_LIMIT) resolvedAppCache.clear()
+        resolvedAppCache[packageName] = CachedResolve(now, resolved)
+        return resolved
+    }
 
     /** 把应用图标预渲染成圆形位图：绘制阶段只做一次 drawBitmap，不在每帧裁圆。 */
     private fun circularIcon(context: Context, favorite: Favorite, sizePx: Int): Bitmap? {
@@ -551,8 +682,12 @@ internal object RadialMenuController {
         return runCatching {
             val raw = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             val rawCanvas = Canvas(raw)
-            drawable.setBounds(0, 0, sizePx, sizePx)
-            drawable.draw(rawCanvas)
+            // Drawable 来自解析缓存、跨轮盘共享：setBounds/draw 必须串行，
+            // 否则两代轮盘的图标线程会互相改 bounds 画错尺寸。
+            synchronized(drawable) {
+                drawable.setBounds(0, 0, sizePx, sizePx)
+                drawable.draw(rawCanvas)
+            }
 
             val rounded = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             val roundedCanvas = Canvas(rounded)

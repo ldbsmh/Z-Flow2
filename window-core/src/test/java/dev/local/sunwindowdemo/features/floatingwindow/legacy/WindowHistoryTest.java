@@ -40,11 +40,37 @@ public class WindowHistoryTest {
     @Test
     public void observeFullscreenNeedsStabilityWindow() {
         WindowHistory history = new WindowHistory();
+        history.windowed(entry(1));
         assertFalse("未就绪不记录", history.observeFullscreen(1, false, 10));
         assertFalse("第一次观察只记时间", history.observeFullscreen(1, true, 100));
         assertFalse("不足 120ms", history.observeFullscreen(1, true, 219));
         assertTrue("满 120ms 才算稳定", history.observeFullscreen(1, true, 220));
         history.clearFullscreen(1);
         assertFalse("清除后重新计时", history.observeFullscreen(1, true, 300));
+    }
+
+    @Test
+    public void fullscreenObservationDiesWithItsEntry() {
+        WindowHistory history = new WindowHistory();
+        history.windowed(entry(5));
+        assertFalse(history.observeFullscreen(5, true, 100));
+        history.removed(5);
+        // taskId 被系统复用：新任务不能继承旧观察时间而瞬间通过稳定窗口。
+        history.windowed(entry(5));
+        assertFalse("删除后重新计时", history.observeFullscreen(5, true, 1000));
+        assertFalse(history.observeFullscreen(5, true, 1119));
+        assertTrue(history.observeFullscreen(5, true, 1120));
+        // fullscreenReady 成功释放时同样清掉观察记录。
+        assertTrue(history.fullscreenReady(5, false, true, true, true, false));
+        history.windowed(entry(5));
+        assertFalse("释放后重新计时", history.observeFullscreen(5, true, 5000));
+        // 重新 windowed（同一 taskId 新一轮托管）也重新计时。
+        assertTrue(history.observeFullscreen(5, true, 5120));
+        history.windowed(entry(5));
+        assertFalse("重新托管后重新计时", history.observeFullscreen(5, true, 5200));
+        // 没有 entry 的 id 不记录观察，避免无界泄漏与复用误判。
+        assertFalse(history.observeFullscreen(99, true, 0));
+        history.windowed(entry(99));
+        assertFalse("无 entry 时的观察不生效", history.observeFullscreen(99, true, 10000));
     }
 }

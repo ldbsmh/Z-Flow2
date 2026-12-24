@@ -29,6 +29,7 @@ internal class GestureRecovery(
         var lastProgressZoneHandler: Any?
         var lastProgressZone: SwipeProgressZone
         val radialController: RadialGestureController
+        val miniLaunchScheduler: MiniLaunchScheduler
 
         fun debugLog(message: String)
         fun stateSnapshot(): String
@@ -42,6 +43,10 @@ internal class GestureRecovery(
 
         host.gestureGeneration += 1L
         host.activeGestureHandler = null
+
+        // 异常恢复意味着本轮手势状态已不可信：取消待发的小窗启动，
+        // 避免恢复后 120ms 延迟广播才到、开出一个来历不明的窗口。
+        host.miniLaunchScheduler.cancel()
 
         host.radialController.clearRadialState()
 
