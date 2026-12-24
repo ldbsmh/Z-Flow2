@@ -4,7 +4,11 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
+import android.os.UserHandle
 import io.relimus.zflow.contracts.LaunchRequest
+import io.relimus.zflow.contracts.OpenHandle
+import io.relimus.zflow.contracts.OpenObservation
 import io.relimus.zflow.contracts.OpenResult
 import io.relimus.zflow.room.DatabaseRepository
 import io.relimus.zflow.xposed.hook.utils.XLog
@@ -28,6 +32,18 @@ import java.util.concurrent.TimeUnit
  * ## 线程模型
  * 除 [enqueueFromBroadcast] 外均为调用方线程；内部只做一次同步 DB 查询
  * （黑名单裁决，fail-closed），耗时在毫秒级。
+ *
+ * ## 关闭语义
+ * [close] 后进入关闭态：已排队请求在**执行时**检查关闭标志并以失败收尾
+ * （去重门与完成回调照常释放），绝不重新创建后端；新请求在入口即被拒绝。
+ * 宿主重启后须显式调用 [reopen] 才能再接受请求。
+ *
+ * ## 目标保真
+ * taskId / miniMode 透传到 [LaunchRequest] 并由后端转发给引擎；
+ * 通知请求（PendingIntent 落点）不支持同时指定 taskId/miniMode，
+ * 冲突时明确失败而不是静默丢弃。后端协议只按包名打开（无 Activity 字段），
+ * 因此指定了非启动 Activity 且无 task 可接管的请求会被明确拒绝，
+ * 不会假装成功却落到错误目标（见 [FreeformRequestPolicy]）。
  */
 object FreeformRequestHandler {
 
@@ -44,15 +60,39 @@ object FreeformRequestHandler {
         java.util.IdentityHashMap<LaunchRequest, PendingIntent>()
     )
     @Volatile private var backend: NcWindowBackend? = null
-    private fun backend(context: Context): NcWindowBackend = backend ?: synchronized(this) {
+
+    /** 关闭标志：close() 置位、reopen() 清除；排队任务执行时与 open() 内部都检查。 */
+    @Volatile private var closed = false
+
+    /**
+     * 在持有本对象锁时取得（必要时创建）后端。
+     * 调用方必须已确认 !closed；与 [close] 同锁，保证关闭后不会再建出新后端。
+     */
+    private fun backendLocked(context: Context): NcWindowBackend =
         backend ?: NcWindowBackend.bind(context).also { backend = it }
+
+    /**
+     * 关闭后端并进入关闭态。幂等、不抛异常。
+     * 已排队的请求不会被粗暴丢弃（那会泄漏去重门且完成回调永不触发），
+     * 而是在执行时看到关闭标志后以失败收尾。
+     */
+    fun close() {
+        val toClose = synchronized(this) {
+            closed = true
+            val current = backend
+            backend = null
+            pendingNotifications.clear()
+            current
+        }
+        if (toClose != null) {
+            runCatching { toClose.close() }
+                .onFailure { XLog.e("$TAG backend close failed", it) }
+        }
     }
 
-    /** Cancels only outstanding observations when the owning host is torn down. */
-    fun close() = synchronized(this) {
-        backend?.close()
-        backend = null
-        pendingNotifications.clear()
+    /** 宿主重启后显式重新开放；后端在下一次请求时惰性重建。 */
+    fun reopen() {
+        synchronized(this) { closed = false }
     }
 
     @Volatile
@@ -72,7 +112,7 @@ object FreeformRequestHandler {
     /**
      * 广播入口：解析 → 排队 → 后台串行开窗。
      *
-     * @return false 表示被丢弃（队列已满或重复请求），调用方只需记日志。
+     * @return false 表示被丢弃（已关闭、队列已满或重复请求），调用方只需记日志。
      */
     fun enqueueFromBroadcast(
         context: Context,
@@ -85,6 +125,10 @@ object FreeformRequestHandler {
         source: String,
         onComplete: (() -> Unit)? = null
     ): Boolean {
+        if (closed) {
+            XLog.w("$TAG [source=$source] handler closed, drop broadcast request")
+            return false
+        }
         val resolvedComponent = target.component ?: resolveLauncherComponent(context, packageName)
         val pkg = resolvedComponent?.packageName ?: packageName
         if (pkg.isNullOrBlank()) {
@@ -121,15 +165,23 @@ object FreeformRequestHandler {
         return try {
             executor.execute {
                 try {
-                    val request = prepare(
-                        componentName = resolvedComponent,
-                        pendingIntent = pendingIntent,
-                        userId = userId,
-                        taskId = taskId,
-                        miniMode = miniMode,
-                        source = source,
-                    )
-                    val result = if (request == null) OpenResult.REJECTED else dispatch(context, request)
+                    val result = if (closed) {
+                        // close() 后排队请求不再重建后端，明确以不可用收尾。
+                        XLog.w("$TAG [source=$source] handler closed before execution, drop $key")
+                        OpenResult.UNAVAILABLE
+                    } else if (!activityAccepted(context, resolvedComponent, userId, taskId, pendingIntent, source)) {
+                        OpenResult.REJECTED
+                    } else {
+                        val request = prepare(
+                            componentName = resolvedComponent,
+                            pendingIntent = pendingIntent,
+                            userId = userId,
+                            taskId = taskId,
+                            miniMode = miniMode,
+                            source = source,
+                        )
+                        if (request == null) OpenResult.REJECTED else dispatch(context, request)
+                    }
                     if (!accepted(result)) {
                         XLog.w("$TAG [source=$source] $result for $resolvedComponent user=$userId")
                     }
@@ -163,6 +215,71 @@ object FreeformRequestHandler {
         }
     }
 
+    /**
+     * 解析某用户下该包的启动 Activity 类名（后端按包名打开时实际落到的目标）。
+     * 解析不到返回 null（无法核实），由 [FreeformRequestPolicy] 决定放行与否。
+     */
+    private fun resolveLauncherActivity(context: Context, packageName: String, userId: Int): String? {
+        try {
+            val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+            // UserHandle.of/getIdentifier 是隐藏 API；从 UserManager 的 profile 列表按 hashCode(==userId) 取
+            val userManager = context.getSystemService(Context.USER_SERVICE) as? android.os.UserManager
+            val handle = userManager?.userProfiles?.firstOrNull { it.hashCode() == userId }
+                ?: android.os.Process.myUserHandle().takeIf { it.hashCode() == userId }
+            val activity = if (handle == null) null else launcherApps
+                ?.getActivityList(packageName, handle)
+                ?.firstOrNull()?.componentName?.className
+            if (!activity.isNullOrBlank()) return activity
+        } catch (t: Throwable) {
+            XLog.w("$TAG resolve launcher activity via LauncherApps failed for $packageName user=$userId")
+        }
+        if (userId != 0) return null
+        return resolveLauncherComponent(context, packageName)?.className
+    }
+
+    /**
+     * 核实请求指定的 Activity 是否就是后端实际会打开的目标。
+     * 明确不一致时记日志并返回 false（调用方以 REJECTED 收尾），不静默改落点。
+     */
+    private fun activityAccepted(
+        context: Context,
+        componentName: ComponentName?,
+        userId: Int,
+        taskId: Int,
+        pendingIntent: PendingIntent?,
+        source: String,
+    ): Boolean {
+        val requested = componentName?.className
+        // 只有「指定了 Activity、无 task 接管、非通知落点」才需要解析启动 Activity 核对。
+        val launcher = if (!requested.isNullOrBlank() && taskId < 0 && pendingIntent == null) {
+            resolveLauncherActivity(context, componentName.packageName, userId)
+        } else {
+            null
+        }
+        return when (FreeformRequestPolicy.activityVerdict(
+            requestedActivity = requested,
+            launcherActivity = launcher,
+            taskId = taskId,
+            isNotification = pendingIntent != null,
+        )) {
+            FreeformRequestPolicy.ActivityVerdict.ACCEPT -> true
+            FreeformRequestPolicy.ActivityVerdict.ACCEPT_UNVERIFIED -> {
+                XLog.w(
+                    "$TAG [source=$source] activity $componentName user=$userId unverified " +
+                        "(launcher unresolved); backend opens by package"
+                )
+                true
+            }
+            FreeformRequestPolicy.ActivityVerdict.REJECT -> {
+                XLog.w(
+                    "$TAG [source=$source] requested activity $componentName user=$userId " +
+                        "is not the launcher activity ($launcher) and backend cannot target it; reject"
+                )
+                false
+            }
+        }
+    }
+
     // ========== 入口 2：悬浮窗 / 列表直接点选 ==========
 
     /**
@@ -187,19 +304,31 @@ object FreeformRequestHandler {
             postResult(onResult, false)
             return
         }
+        if (closed) {
+            XLog.w("$TAG launchAsync: handler closed, drop $component")
+            postResult(onResult, false)
+            return
+        }
 
         try {
             executor.execute {
                 val ok = try {
-                    val request = prepare(
-                        componentName = component,
-                        pendingIntent = null,
-                        userId = userId,
-                        taskId = -1,
-                        miniMode = false,
-                        source = SOURCE_SIDEBAR,
-                    )
-                    request != null && accepted(dispatch(appContext, request))
+                    if (closed) {
+                        XLog.w("$TAG launchAsync: handler closed before execution, drop $component")
+                        false
+                    } else if (!activityAccepted(appContext, component, userId, taskId = -1, pendingIntent = null, source = SOURCE_SIDEBAR)) {
+                        false
+                    } else {
+                        val request = prepare(
+                            componentName = component,
+                            pendingIntent = null,
+                            userId = userId,
+                            taskId = -1,
+                            miniMode = false,
+                            source = SOURCE_SIDEBAR,
+                        )
+                        request != null && accepted(dispatch(appContext, request))
+                    }
                 } catch (t: Throwable) {
                     XLog.e("$TAG launchAsync: create failed for $component", t)
                     false
@@ -225,6 +354,10 @@ object FreeformRequestHandler {
      * 把请求规范化成契约值，并把 Android 对象（PendingIntent）留在适配层。
      *
      * 纯值转换，不碰数据库、不发广播；失败返回 null 由调用方记日志。
+     * taskId / miniMode 原样透传到 [LaunchRequest]；通知请求不支持同时
+     * 指定 taskId/miniMode（落点由 PendingIntent 决定），冲突时返回 null
+     * 明确失败，绝不静默丢弃后假装成功。componentName 的 Activity 部分
+     * 无法透传到后端，由各入口在 prepare 前用 [activityAccepted] 核实。
      */
     fun prepare(
         componentName: ComponentName?,
@@ -234,9 +367,20 @@ object FreeformRequestHandler {
         miniMode: Boolean,
         source: String,
     ): LaunchRequest? {
+        if (closed) {
+            XLog.w("$TAG prepare: handler closed")
+            return null
+        }
         val packageName = componentName?.packageName
         if (packageName.isNullOrBlank()) {
             XLog.w("$TAG prepare: missing component")
+            return null
+        }
+        if (FreeformRequestPolicy.notificationConflict(pendingIntent != null, taskId, miniMode)) {
+            XLog.w(
+                "$TAG prepare: notification request for $packageName cannot honor " +
+                    "taskId=$taskId mini=$miniMode; reject instead of silently dropping"
+            )
             return null
         }
         val request = if (pendingIntent != null) {
@@ -265,27 +409,78 @@ object FreeformRequestHandler {
     fun dispatch(context: Context, request: LaunchRequest): OpenResult =
         open(context, request).submissionResult
 
-    fun open(context: Context, request: LaunchRequest): io.relimus.zflow.contracts.OpenHandle {
-        val notification = pendingNotifications.remove(request)
-        val packageName = request.packageName
-        val blacklisted = try {
-            DatabaseRepository(context).isBlacklistedOrBlock(packageName, request.userId)
+    /**
+     * 打开小窗，**不抛异常**：一切失败都翻译成已完成的 [OpenHandle]。
+     *
+     * - 已关闭 / 后端创建失败 → [OpenResult.UNAVAILABLE]（确认未派发，可退回原生）
+     * - 请求非法 / 黑名单 / 通知准备失败 → [OpenResult.REJECTED]（确认未派发）
+     * - 后端 open 本身抛异常 → [OpenResult.UNKNOWN]（可能已派发，不得重发/退回原生）
+     */
+    fun open(context: Context, request: LaunchRequest): OpenHandle {
+        // 先摘掉通知凭据，任何失败路径都不泄漏 pendingNotifications 条目。
+        val notification = try {
+            pendingNotifications.remove(request)
         } catch (t: Throwable) {
-            XLog.e("$TAG dispatch: blacklist check failed for $packageName", t)
-            true
+            XLog.e("$TAG open: pending notification lookup failed", t)
+            null
         }
-        if (blacklisted) {
-            XLog.w("$TAG dispatch: $packageName user=${request.userId} blacklisted or db unavailable")
-            return io.relimus.zflow.contracts.OpenObservation.finished(OpenResult.REJECTED)
+        return try {
+            if (closed) {
+                XLog.w("$TAG open: handler closed, reject ${request.packageName}")
+                return OpenObservation.finished(OpenResult.UNAVAILABLE)
+            }
+            if (!request.isValid()) {
+                XLog.w("$TAG open: invalid request $request")
+                return OpenObservation.finished(OpenResult.REJECTED)
+            }
+            val packageName = request.packageName
+            val blacklisted = try {
+                DatabaseRepository(context).isBlacklistedOrBlock(packageName, request.userId)
+            } catch (t: Throwable) {
+                XLog.e("$TAG dispatch: blacklist check failed for $packageName", t)
+                true
+            }
+            if (blacklisted) {
+                XLog.w("$TAG dispatch: $packageName user=${request.userId} blacklisted or db unavailable")
+                return OpenObservation.finished(OpenResult.REJECTED)
+            }
+            // 与 close() 同锁完成「查关闭标志 → 建/取后端 → 派发」，
+            // 保证 close() 返回之后不会再有后端被创建或请求被派发。
+            synchronized(this) {
+                if (closed) {
+                    XLog.w("$TAG open: handler closed during dispatch, reject $packageName")
+                    return OpenObservation.finished(OpenResult.UNAVAILABLE)
+                }
+                val target = try {
+                    backendLocked(context)
+                } catch (t: Throwable) {
+                    XLog.e("$TAG open: backend creation failed for $packageName", t)
+                    return OpenObservation.finished(OpenResult.UNAVAILABLE)
+                }
+                if (notification != null) {
+                    try {
+                        target.prepareNotification(request, notification, null)
+                    } catch (t: Throwable) {
+                        XLog.e("$TAG open: prepare notification failed for $packageName", t)
+                        runCatching { target.discardNotification(request) }
+                        return OpenObservation.finished(OpenResult.REJECTED)
+                    }
+                }
+                try {
+                    target.open(request)
+                        ?: OpenObservation.finished(OpenResult.UNKNOWN)
+                } catch (t: Throwable) {
+                    // 派发是否已发生无从确认：UNKNOWN 阻止调用方退回原生重发。
+                    XLog.e("$TAG open: backend open threw for $packageName", t)
+                    if (notification != null) runCatching { target.discardNotification(request) }
+                    OpenObservation.finished(OpenResult.UNKNOWN)
+                }
+            }
+        } catch (t: Throwable) {
+            // 派发段已有自己的 UNKNOWN 处理；走到这里的都是派发前失败。
+            XLog.e("$TAG open: unexpected failure before dispatch", t)
+            OpenObservation.finished(OpenResult.REJECTED)
         }
-        val target = backend(context)
-        try {
-            if (notification != null) target.prepareNotification(request, notification, null)
-        } catch (failure: RuntimeException) {
-            target.discardNotification(request)
-            return io.relimus.zflow.contracts.OpenObservation.finished(OpenResult.REJECTED)
-        }
-        return target.open(request)
     }
 
     /**
@@ -303,6 +498,9 @@ object FreeformRequestHandler {
         taskId: Int,
         miniMode: Boolean,
     ): Boolean {
+        if (!activityAccepted(context, componentName, userId, taskId, pendingIntent, source = "")) {
+            return false
+        }
         val request = prepare(componentName, pendingIntent, userId, taskId, miniMode, source = "") ?: return false
         return accepted(dispatch(context, request))
     }
@@ -310,4 +508,51 @@ object FreeformRequestHandler {
     /** 后端「已接受」的结果集合；其余（拒绝/未就绪/已派发后失败/超时/未知）都不算成功。 */
     private fun accepted(result: OpenResult): Boolean =
         result == OpenResult.SUBMITTED || result == OpenResult.HANDLED
+}
+
+/**
+ * 请求目标保真的纯裁决逻辑（可单测，不碰 Android）。
+ *
+ * 后端协议（LaunchRequest → Engine → Wire）只携带 packageName / userId /
+ * taskId / mini / 通知 PendingIntent，没有 Activity 字段：按包名打开时
+ * 落点是该包的启动 Activity，或接管 taskId 指定的既有任务。
+ */
+internal object FreeformRequestPolicy {
+
+    enum class ActivityVerdict {
+        /** 落点与请求一致（或请求未指定 Activity / 由 task / 通知决定落点）。 */
+        ACCEPT,
+
+        /** 无法核实启动 Activity（如工作资料解析不到）；放行但必须记日志，不得静默。 */
+        ACCEPT_UNVERIFIED,
+
+        /** 明确指定了非启动 Activity 且无 task 可接管：后端做不到，明确拒绝。 */
+        REJECT,
+    }
+
+    fun activityVerdict(
+        requestedActivity: String?,
+        launcherActivity: String?,
+        taskId: Int,
+        isNotification: Boolean,
+    ): ActivityVerdict {
+        // 通知落点由 PendingIntent 决定，Activity 只是描述信息。
+        if (isNotification) return ActivityVerdict.ACCEPT
+        // 指定 task 时后端接管该任务，Activity 是任务顶部描述而非启动目标。
+        if (taskId >= 0) return ActivityVerdict.ACCEPT
+        if (requestedActivity.isNullOrBlank()) return ActivityVerdict.ACCEPT
+        if (launcherActivity.isNullOrBlank()) return ActivityVerdict.ACCEPT_UNVERIFIED
+        return if (requestedActivity == launcherActivity) {
+            ActivityVerdict.ACCEPT
+        } else {
+            ActivityVerdict.REJECT
+        }
+    }
+
+    /**
+     * 通知请求不支持同时指定 taskId/miniMode（Wire.openNotification 固定
+     * taskId=-1 且无 mini 字段）：冲突即明确失败，不静默丢弃。
+     */
+    fun notificationConflict(hasPendingIntent: Boolean, taskId: Int, miniMode: Boolean): Boolean =
+        hasPendingIntent && (taskId >= 0 || miniMode)
 }

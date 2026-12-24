@@ -40,10 +40,6 @@ public class WaveSideBarView extends View {
     // 当前选中的位置
     private int mChoose = -1;
 
-    private int oldChoose ;
-
-    private int newChoose ;
-
     // 字母列表画笔
     private final Paint mLettersPaint = new Paint();
 
@@ -137,8 +133,10 @@ public class WaveSideBarView extends View {
         final float y = event.getY();
         final float x = event.getX();
 
-        oldChoose = mChoose;
-        newChoose = (int) (y / mHeight * mLetters.size());
+        if (mHeight <= 0 || mLetters == null || mLetters.isEmpty()) {
+            return false;
+        }
+        final int newChoose = (int) (y / mHeight * mLetters.size());
 
         switch (event.getAction()) {
             case MotionEvent.ACTION_DOWN:
@@ -147,20 +145,17 @@ public class WaveSideBarView extends View {
                     return false;
                 }
                 mCenterY = (int) y;
+                // 按下立即选中并同步回调，不等 300ms 波浪动画结束：
+                // 快速点按在动画完成前就抬手时，旧实现回调永远不触发。
+                selectLetter(newChoose);
                 startAnimator(mRatio, 1.0f);
+                invalidate();
 
                 break;
             case MotionEvent.ACTION_MOVE:
 
                 mCenterY = (int) y;
-                if (oldChoose != newChoose) {
-                    if (newChoose >= 0 && newChoose < mLetters.size()) {
-                        mChoose = newChoose;
-                        if (listener != null) {
-                            listener.onLetterChange(mLetters.get(newChoose));
-                        }
-                    }
-                }
+                selectLetter(newChoose);
                 invalidate();
                 break;
             case MotionEvent.ACTION_CANCEL:
@@ -168,11 +163,23 @@ public class WaveSideBarView extends View {
 
                 startAnimator(mRatio, 0f);
                 mChoose = -1;
+                invalidate();
                 break;
             default:
                 break;
         }
         return true;
+    }
+
+    /** 选中字母并回调；与当前选中相同或越界时不重复回调。 */
+    private void selectLetter(int index) {
+        if (index < 0 || index >= mLetters.size() || index == mChoose) {
+            return;
+        }
+        mChoose = index;
+        if (listener != null) {
+            listener.onLetterChange(mLetters.get(index));
+        }
     }
 
     @Override
@@ -315,18 +322,10 @@ public class WaveSideBarView extends View {
         mRatioAnimator.setFloatValues(value);
         // startAnimator 每次触摸都会进来；不先清掉旧监听，动画每帧要跑 N 个监听器
         mRatioAnimator.removeAllUpdateListeners();
+        // 动画只负责波浪视觉，回调已在 dispatchTouchEvent 同步触发，
+        // 这里绝不能再回调，否则快速点按会重复/延迟触发。
         mRatioAnimator.addUpdateListener(value1 -> {
-
             mRatio = (float) value1.getAnimatedValue();
-            //球弹到位的时候，并且点击的位置变了，即点击的时候显示当前选择位置
-            if (mRatio==1f&&oldChoose != newChoose){
-                if (newChoose >= 0 && newChoose < mLetters.size()) {
-                    mChoose = newChoose;
-                    if (listener != null) {
-                        listener.onLetterChange(mLetters.get(newChoose));
-                    }
-                }
-            }
             invalidate();
         });
         mRatioAnimator.start();

@@ -2,7 +2,6 @@ package io.relimus.zflow.ui.floating
 
 import android.content.Context
 import android.content.pm.LauncherActivityInfo
-import android.content.pm.PackageManager
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +15,7 @@ import com.github.promeg.pinyinhelper.Pinyin
 import io.relimus.zflow.R
 import io.relimus.zflow.systemapi.UserHandle
 import io.relimus.zflow.service.FreeformRequestHandler
+import io.relimus.zflow.utils.PinyinKeys
 
 class AllAppsAdapter(
     private val context: Context,
@@ -45,18 +45,38 @@ class AllAppsAdapter(
 
     override fun getItemCount(): Int = allAppsList.size
 
+    override fun onViewRecycled(holder: ViewHolder) {
+        Glide.with(holder.icon).clear(holder.icon)
+        holder.click.setOnClickListener(null)
+        holder.click.setOnLongClickListener(null)
+        super.onViewRecycled(holder)
+    }
+
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        val applicationInfo = allAppsList[position].applicationInfo
+        // 先清掉复用行残留的监听与旧 Glide 请求，再按本次数据重设；
+        // 本列表无长按动作，长按监听每次都清。
+        holder.click.setOnClickListener(null)
+        holder.click.setOnLongClickListener(null)
+        holder.click.isLongClickable = false
+        Glide.with(holder.icon).clear(holder.icon)
+        holder.icon.setImageDrawable(null)
+
+        val info = allAppsList[position]
+        val applicationInfo = info.applicationInfo
         val packageName = applicationInfo.packageName
-        val activityName = allAppsList[position].name
+        val activityName = info.name
         try {
             Glide.with(context)
                 .load(applicationInfo.loadIcon(context.packageManager))
+                .placeholder(android.R.drawable.sym_def_app_icon)
+                .error(android.R.drawable.sym_def_app_icon)
                 .transition(DrawableTransitionOptions.withCrossFade())
                 .into(holder.icon)
-            holder.appName.text = allAppsList[position].label
+            holder.appName.text = info.label
+            holder.click.isClickable = true
             holder.click.setOnClickListener {
-                val userId = UserHandle.getUserId(allAppsList[position].user, applicationInfo.uid)
+                // 用绑定时捕获的 info，不用 position 回查列表（数据变化后 position 可能已指向别的应用）。
+                val userId = UserHandle.getUserId(info.user, applicationInfo.uid)
 
                 // 黑名单判定走列表构建时取好的内存快照：
                 // 点击回调在主线程，直接查 Room 会抛 "Cannot access database on the main thread"，
@@ -86,15 +106,26 @@ class AllAppsAdapter(
                     }
                 }
             }
-        } catch (_: PackageManager.NameNotFoundException) {}
+        } catch (_: Exception) {
+            // 图标/信息加载失败（应用刚卸载等）：清干净复用行，
+            // 绝不留着上一个应用的图标和点击监听误启动旧应用。
+            Glide.with(holder.icon).clear(holder.icon)
+            holder.icon.setImageDrawable(null)
+            holder.appName.text = info.label?.toString()?.ifEmpty { packageName } ?: packageName
+            holder.click.setOnClickListener(null)
+            holder.click.setOnLongClickListener(null)
+            holder.click.isClickable = false
+            holder.click.isLongClickable = false
+        }
     }
 
     fun getIndex(str: String?): Int {
-        allAppsList.forEach {
-            // 空标签的坏数据归入"#"桶，与 ChooseAppFloatingView 的拼音映射保持一致
-            val letter = it.label.firstOrNull()?.let { c -> Pinyin.toPinyin(c).substring(0..0) } ?: "#"
-            if (letter == str) {
-                return allAppsList.indexOf(it)
+        if (str.isNullOrEmpty()) return -1
+        // 与 ChooseAppFloatingView 的拼音排序共用 PinyinKeys：空标签归 "#" 桶、
+        // 小写拉丁首字母统一大写、拼音库返回空串也不越界。
+        for (i in allAppsList.indices) {
+            if (PinyinKeys.bucket(allAppsList[i].label) { c -> Pinyin.toPinyin(c) } == str) {
+                return i
             }
         }
         return -1
