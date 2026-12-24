@@ -17,12 +17,16 @@ public class RecentsPolicyTest {
     }
 
     @Test
-    public void edgeHiddenWindowShowsRecent() {
+    public void edgeHiddenWindowHidesRecent() {
         RecentsPolicy.Facts f = visible();
-        assertFalse("贴边隐藏时窗口不可见，卡片回到多任务",
+        assertTrue("贴边后应用仍以小窗形态存活，卡片不进多任务",
                 RecentsPolicy.hide(new RecentsPolicy.Facts(
                         f.enabled(), f.sessionPresent(), f.presented(),
                         true, f.restoring(), f.closing(), f.parked())));
+        assertFalse("贴边后滑底关闭，卡片回到多任务",
+                RecentsPolicy.hide(new RecentsPolicy.Facts(
+                        f.enabled(), f.sessionPresent(), f.presented(),
+                        true, f.restoring(), true, f.parked())));
     }
 
     @Test
