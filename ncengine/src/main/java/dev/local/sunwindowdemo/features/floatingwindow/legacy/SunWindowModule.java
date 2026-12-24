@@ -111,6 +111,10 @@ public final class SunWindowModule extends XposedModule {
                 java.lang.reflect.Method drawn=a.method(window,"finishDrawing",android.view.SurfaceControl.Transaction.class,int.class);
                 if(drawn.getReturnType()!=boolean.class)throw new NoSuchMethodException("finishDrawing(Transaction,int)");
                 handles.add(hook(drawn).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                    // 上游顺序：proceed 前注册事务 committed 回调，提交后
+                    // 配置严格匹配才算新帧；proceed 后立即置 fresh 会把
+                    // 旧 buffer 记成新帧（黑屏假阳性）。
+                    engine.drawingTransaction(chain.getThisObject(),(android.view.SurfaceControl.Transaction)chain.getArg(0),(Integer)chain.getArg(1));
                     Object result=chain.proceed();engine.drawingFinished(chain.getThisObject(),(Integer)chain.getArg(1));return result;
                 }));
                 engine.drawHookReady();
