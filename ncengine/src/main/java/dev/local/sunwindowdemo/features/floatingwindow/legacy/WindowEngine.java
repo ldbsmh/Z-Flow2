@@ -44,10 +44,13 @@ final class WindowEngine {
     /** 外层安装失败回滚时清掉本引擎已置位的就绪标记，避免半装状态被当可用。 */
     void rollbackInstall(){
         cleanup=null;continuationReady=false;visibleResumeReady=false;
-        launchRoutingReady=false;hooksReady=false;
+        launchRoutingReady=false;hooksReady=false;drawHookReady=false;
     }
     private boolean visibleResumeReady;
     void visibleResumeReady(){visibleResumeReady=true;}
+    /** finishDrawing 钩子就绪后，入场才可要求接管后的真实绘制（见 EntryDrawPolicy）。 */
+    private volatile boolean drawHookReady;
+    void drawHookReady(){drawHookReady=true;}
     private IBinder frameSink;
     private volatile int clientUid=-1,uiUid=-1;
     private IBinder uiLease;
@@ -204,10 +207,115 @@ final class WindowEngine {
                 a.call(s.task,"setFocusable",new Class<?>[]{boolean.class},false);
                 a.call(wms,"updateFocusedWindowLocked",new Class<?>[]{int.class,boolean.class},0,true);
                 a.call(root,"resumeFocusedTasksTopActivities");
+                // 上面恢复的是焦点任务（桌面/最近任务），不是这个迷你窗本身；
+                // 不在这里补一次非焦点恢复，暂停中的 activity 要等 tick 且
+                // animating 为假才恢复，期间小窗就是一块黑矩形（Bug3）。
+                resumeMini(s);
                 a.call(wms,"requestTraversal");
                 log.accept("MINI_SETTLED task="+s.taskId+" bar="+s.barAlpha+" entering="+s.state().entering()+" cover="+(s.cover!=null));
             }
         }catch(Throwable error){log.accept("MINI_SETTLE_FAILED "+FrameworkAccess.reason(error));}
+    }
+    /**
+     * 入场绘制保证（Bug3）：创建/接管完成后有界轮询，直到主窗口在最终
+     * bounds/方向下真实绘制且顶层 activity 已恢复；未就绪就主动同步
+     * bounds、恢复 activity、请求客户端重绘/relayout。旧路径只在 START
+     * 时 resumeFocusedTasksTopActivities 一次——横屏最近任务接管时焦点在
+     * 桌面/最近任务，目标 activity 保持暂停，resize 后旧 buffer 失效，
+     * 遮罩又凭残留 isDrawn 放行，于是黑窗要等用户点击才恢复。
+     * 世代号防止同一会话多次入场时旧轮询与新轮询叠加。
+     */
+    private void scheduleEntryDrawKick(Session s){
+        if(s==null||handler==null)return;
+        int generation=++s.entryKickGeneration;
+        handler.postDelayed(()->entryDrawKick(s,generation,0),EntryDrawPolicy.KICK_DELAY_MS);
+    }
+    private void entryDrawKick(Session s,int generation,int attempt){
+        boolean repost=false;
+        try{synchronized(lock){
+            if(generation!=s.entryKickGeneration||!sessions.contains(s))return;
+            Object main=a.call(s.task,"getTopVisibleAppMainWindow");
+            Object top=a.call(s.task,"topRunningActivity");
+            String topState=top==null?"none":String.valueOf(a.call(top,"getState"));
+            boolean drawn=main!=null&&a.bool(main,"isDrawn");
+            boolean config=main!=null&&s.placement!=null
+                &&coverConfigurationMatches(s,main,s.entryFreshDraw);
+            boolean mainVisible=main!=null&&a.bool(main,"isVisible");
+            EntryDrawPolicy.Action action=EntryDrawPolicy.decide(new EntryDrawPolicy.Facts(
+                visible(s),s.state().restoring(),s.state().closing(),s.state().parked(),
+                s.prioritySuspended||s.screenSuspended,
+                !s.entryNeedsFreshDraw||s.entryFreshDraw,drawn,config,mainVisible,
+                "RESUMED".equals(topState),attempt));
+            switch(action){
+                case STOP -> {return;}
+                case READY -> {
+                    s.entryNeedsFreshDraw=false;
+                    log.accept("ENTRY_DRAW_READY task="+s.taskId+" attempt="+attempt
+                        +" topState="+topState);
+                    return;
+                }
+                case GIVE_UP -> {
+                    // 放弃强等新绘制：清掉 needsFresh 让遮罩按 isDrawn 放行，
+                    // 避免遮罩 5s 超时把整个窗口恢复全屏；状态全量打日志供真机定位。
+                    s.entryNeedsFreshDraw=false;
+                    log.accept("ENTRY_DRAW_GIVE_UP task="+s.taskId+" drawn="+drawn
+                        +" config="+config+" mainVisible="+mainVisible+" topState="+topState
+                        +" fresh="+s.entryFreshDraw+" bounds="+a.call(s.task,"getBounds")
+                        +" placement="+(s.placement==null?"null"
+                            :s.placement.width()+"x"+s.placement.height())
+                        +" display="+s.displayW+"x"+s.displayH+" rotation="+s.displayRotation
+                        +" landscape="+s.landscape+" frame="+s.state().frame());
+                    return;
+                }
+                case WAIT -> repost=true;
+                case KICK -> {
+                    // bounds/方向同步：几何脏或任务 bounds 不是逻辑画布时走 refresh
+                    // 全量同步（setBounds+apply+ensureActivitiesVisible+traversal）。
+                    Object display=a.call(s.task,"getDisplayContent");
+                    Rect displayBounds=display==null?null:(Rect)a.call(display,"getBounds");
+                    boolean geometryStale=s.geometryDirty||s.placement==null
+                        ||!new Rect(0,0,s.placement.width(),s.placement.height())
+                            .equals(a.call(s.task,"getBounds"))
+                        ||displayBounds!=null&&(s.displayW!=displayBounds.width()
+                            ||s.displayH!=displayBounds.height());
+                    if(geometryStale)refresh(s);
+                    a.call(root,"ensureActivitiesVisible");
+                    if("mini".equals(s.state().frame()))resumeMini(s,true);
+                    else{
+                        a.call(root,"resumeFocusedTasksTopActivities");
+                        if(!s.state().entering())focusExpanded(s);
+                    }
+                    requestEntryRedraw(s,main);
+                    renderFrame(s);
+                    a.call(wms,"requestTraversal");
+                    if(attempt==0||attempt%8==7)log.accept("ENTRY_DRAW_KICK task="+s.taskId
+                        +" attempt="+attempt+" drawn="+drawn+" config="+config
+                        +" mainVisible="+mainVisible+" topState="+topState
+                        +" fresh="+s.entryFreshDraw+" geometryStale="+geometryStale);
+                    repost=true;
+                }
+            }
+        }}catch(Throwable error){
+            // kick 失败不能进恢复路径：记日志后继续有界重试，到上限自然 GIVE_UP。
+            log.accept("ENTRY_DRAW_KICK_FAILED task="+s.taskId+" attempt="+attempt
+                +" "+FrameworkAccess.reason(error));
+            repost=attempt<EntryDrawPolicy.MAX_KICK_ATTEMPTS
+                &&sessions.contains(s)&&!s.state().restoring()&&!s.state().closing();
+        }
+        if(repost&&handler!=null)
+            handler.postDelayed(()->entryDrawKick(s,generation,attempt+1),
+                EntryDrawPolicy.KICK_DELAY_MS);
+    }
+    /** 请求客户端按当前几何重绘/relayout；框架方法缺失时只记一次，不阻断 kick。 */
+    private void requestEntryRedraw(Session s,Object main){
+        if(main==null)return;
+        boolean sent=false;
+        try{a.call(main,"reportResized");sent=true;}catch(Throwable ignored){}
+        try{a.call(main,"requestRedrawForSync");sent=true;}catch(Throwable ignored){}
+        if(!sent&&!s.entryRedrawUnavailable){
+            s.entryRedrawUnavailable=true;
+            log.accept("ENTRY_REDRAW_UNAVAILABLE task="+s.taskId);
+        }
     }
     private Session controlled(Intent i){
         int id=i.getIntExtra("taskId",-1);
@@ -276,6 +384,10 @@ final class WindowEngine {
         TaskVisibilityGuard startMask,rotationMask;
         volatile boolean presented;
         boolean surfaceHidden,coverDrawn,coverFullscreen,entryStarted,entryFade,coverFollowing,transitionHandle;
+        // Bug3 入场绘制保证：needsFresh 时遮罩不凭残留 isDrawn 放行，
+        // kick 轮询负责把 activity 恢复到真实绘制（见 EntryDrawPolicy）。
+        boolean entryNeedsFreshDraw,entryFreshDraw,entryRedrawUnavailable;
+        int entryKickGeneration;
         Intent entryControl;
         volatile Geometry.Placement placement;
         Geometry.Placement normalPlacement,miniPlacement;
@@ -283,7 +395,9 @@ final class WindowEngine {
         float defaultScale,placementMargin;
         int logicalShort,displayW,displayH,displayRotation=-1;
         Rect safeBounds,miniBounds,lastSurfaceCrop;
-        boolean miniLarge,edgeHidden,geometryDirty,refreshingGeometry,resizing,landscape;
+        boolean miniLarge,geometryDirty,refreshingGeometry,resizing,landscape;
+        // hideRecent 在 WM 锁路径无锁读取（见其注释），贴边状态必须 volatile 发布。
+        volatile boolean edgeHidden;
         int edgeSide;
         Object orientationActivity;
         int orientationRequest;
@@ -530,6 +644,22 @@ final class WindowEngine {
                         }
                         s.decoration=new TaskDecoration(a);
                         if(startMini)s.decoration.disableDim();
+                        // Bug3：改 bounds/模式之前采样接管前状态。最近任务里的任务
+                        // 暂停中、bounds 是全屏（横屏时为横屏全屏），isDrawn 是残留值；
+                        // 这类入场必须等接管后的真实绘制，遮罩不能凭残留值放行黑窗。
+                        Object entryMain=a.call(s.task,"getTopVisibleAppMainWindow");
+                        boolean wasVisible=a.bool(s.task,"isVisibleRequested");
+                        boolean wasDrawn=entryMain!=null&&a.bool(entryMain,"isDrawn");
+                        boolean boundsLogical=new Rect(0,0,s.placement.width(),s.placement.height())
+                            .equals(a.call(s.task,"getBounds"));
+                        s.entryFreshDraw=false;
+                        s.entryNeedsFreshDraw=EntryDrawPolicy.needsFreshDraw(drawHookReady,
+                            wasVisible,wasDrawn,boundsLogical);
+                        log.accept("ENTRY_DRAW task="+s.taskId+" needsFresh="+s.entryNeedsFreshDraw
+                            +" wasVisible="+wasVisible+" wasDrawn="+wasDrawn
+                            +" boundsLogical="+boundsLogical+" landscape="+s.landscape
+                            +" display="+s.displayW+"x"+s.displayH+" rotation="+s.displayRotation
+                            +" frame="+s.state().frame());
                         s.advance(WindowSessionState.Event.BEGIN_ENTRY);s.opacity=0;s.barAlpha=0;
                         if(previous!=null&&displaced!=null){
                             previous.advance(WindowSessionState.Event.PARK);previous.opacity=0;a.opacity(previous.task,0);
@@ -557,6 +687,9 @@ final class WindowEngine {
                 history.windowed(new WindowHistory.Entry(s.taskId,s.userId,s.pkg,s.component,s.baseId));saveHistory();
                 notifyRecents();
                 settleNewDefault(displaced,s);
+                // 入场绘制保证：有界 kick 同步 bounds/恢复 activity/请求重绘，
+                // 直到真实绘制就绪，不靠用户点击黑窗触发 focus/relayout。
+                scheduleEntryDrawKick(s);
                 completeOpen(i,true);
                 note("ACTIVE：小窗已开启，无定时退出");
                 if(SystemClock.elapsedRealtime()>=s.nextStatus) {s.nextStatus=SystemClock.elapsedRealtime()+1000;report("TICK");}
@@ -1029,6 +1162,7 @@ final class WindowEngine {
         endCover(previous);a.call(previous.task,"setFocusable",new Class<?>[]{boolean.class},"normal".equals(previous.state().frame()));
         renderFrame(previous);a.call(previous.task,"moveToFront",new Class<?>[]{String.class},"NativeComplements-rollback");
         a.call(root,"ensureActivitiesVisible");a.call(root,"resumeFocusedTasksTopActivities");
+        notifyRecents();
     }
     private void shareResult(ShareStarted ticket,boolean success){
         handler.post(()->{try{synchronized(lock){
@@ -1179,10 +1313,13 @@ final class WindowEngine {
             if(a.integer(next.task,"getWindowingMode")!=5)throw new IllegalStateException("关联任务未进入 freeform");
             a.call(wms,"requestTraversal");
         }finally{a.call(atm,"continueWindowLayout");}
+        // previous 被停放（卡片恢复）、next 恢复可见（卡片隐藏），统一刷新一次。
+        notifyRecents();
     }
     private void retire(Session s){
         if(s==active||s.state().restoring())return;
         s.advance(WindowSessionState.Event.RETIRE);
+        notifyRecents();
         restoreRetired(s,0);
     }
     private void restoreRetired(Session s,int attempt){
@@ -1409,6 +1546,8 @@ final class WindowEngine {
         rememberOrientation(s);
         s.endOnClose=endOnClose;
         s.advance(WindowSessionState.Event.CLOSE);
+        // 关闭（含滑到屏幕底部消失）从这一刻起窗口不可见，卡片立刻回到多任务。
+        notifyRecents();
         handler.post(WindowEngine.this::updateContinuation);
         visibility(s,false);
     }
@@ -1481,12 +1620,13 @@ final class WindowEngine {
         WindowControl.Previous decision=WindowControl.previous(true,true,false,previous.state().frame(),autoMinimizeOnOpen,
             !"mini".equals(previous.state().frame())&&anyLiveMiniBesides(previous));
         if(decision==WindowControl.Previous.RETAIN_MINI){
-            previous.advance(WindowSessionState.Event.UNPARK);previous.opacity=1;addPinned(previous);renderFrame(previous);return;
+            previous.advance(WindowSessionState.Event.UNPARK);previous.opacity=1;addPinned(previous);renderFrame(previous);
+            notifyRecents();return;
         }
         if(decision==WindowControl.Previous.MINIMIZE){
             endCover(previous);
             previous.advance(WindowSessionState.Event.MINIMIZE_PREVIOUS);previous.opacity=1;
-            addPinned(previous);state(previous,"mini");
+            addPinned(previous);state(previous,"mini");notifyRecents();
         }else finishGroup(previous,false,"替换默认窗");
     }
     private Session occupySlot(Session s,String target){
@@ -1514,7 +1654,9 @@ final class WindowEngine {
         if(displaced!=null)finishGroup(displaced,false,"替换"+("mini".equals(target)?"迷你窗":"默认窗"));
         float startBar=decision.startBar();
         if(StateTransition.rememberMiniPlacement(request))s.miniPlacement=s.placement;
+        boolean wasInvisible=s.edgeHidden||s.state().parked();
         s.edgeHidden=false;s.advance("mini".equals(target)?WindowSessionState.Event.MINI:WindowSessionState.Event.NORMAL);s.radiusFactor=1;
+        if(wasInvisible)notifyRecents();
         Geometry.Placement start=s.placement;
         if(start==null){refresh(s);report("STATE");return;}
         Rect safe=new Rect();
@@ -1532,6 +1674,8 @@ final class WindowEngine {
     private void hideMini(Session s,Geometry.Placement start,int side,float y,Rect safe,float margin)throws Exception{
         s.miniPlacement=WindowControl.hiddenMini(start,side,y,controlSafe(safe,margin));
         s.edgeHidden=true;s.edgeSide=side;
+        // 贴边隐藏后窗口本体不可见，多任务卡片恢复显示。
+        notifyRecents();
         animate(s,start,Geometry.offscreen(s.miniPlacement,side,0,s.displayW,margin),false,0,0);
         log.accept("MINI_EDGE_HIDE task="+s.taskId+" side="+side);
     }
@@ -1539,6 +1683,8 @@ final class WindowEngine {
         Geometry.Placement end=s.miniPlacement;
         if(end==null)return;
         s.advance(WindowSessionState.Event.REVISE);s.edgeHidden=false;
+        // 从贴边恢复可见，卡片重新隐藏。
+        notifyRecents();
         animate(s,s.placement,end,false,0,0);
         log.accept("MINI_EDGE_RESTORE task="+s.taskId+" side="+s.edgeSide);
     }
@@ -1673,6 +1819,9 @@ final class WindowEngine {
     /** 把「打开即迷你」排进会话：入场还没结束就挂成待执行指令，否则立刻补一条 MINI。 */
     private void queueMini(Session s){
         if(s==null||s.state().restoring()||s.state().closing())return;
+        // 已有会话被卡片上滑收成迷你窗同样走绘制保证：暂停未绘制时主动恢复，
+        // 不等用户点击（Bug3 的接管路径包含这一支）。
+        scheduleEntryDrawKick(s);
         Intent mini=miniControl(s);
         if(entryInputPending(s)){s.entryControl=mini;return;}
         s.entryControl=null;
@@ -1854,7 +2003,9 @@ final class WindowEngine {
                 if(oldMiniSafe!=null&&previous!=null){
                     Geometry.Placement mini="mini".equals(s.state().frame())&&!s.edgeHidden?previous:oldMini;
                     if(rotated){
+                        boolean wasEdgeHidden=s.edgeHidden;
                         s.resizing=false;s.edgeHidden=false;s.edgeSide=0;
+                        if(wasEdgeHidden)notifyRecents();
                         if(s.miniDragBase!=null)s.opacity=s.miniDragOpacity;
                         s.miniDragBase=null;s.edgeDragBase=null;s.edgeBarDragging=false;
                     }
@@ -1974,12 +2125,21 @@ final class WindowEngine {
         coverTasks.put(s.task,s);
     }
     private boolean coverConfigurationMatches(Session s,Object window)throws Exception{
+        return coverConfigurationMatches(s,window,false);
+    }
+    /**
+     * @param ignoreRotation 已有接管后的真实绘制时放宽旋转匹配：横屏显示上
+     *        竖屏逻辑画布的 reported rotation 可能与 display rotation 不一致，
+     *        严格匹配会让遮罩永远等不到就绪（只能超时恢复）；客户端已按最终
+     *        bounds/mode 画出新帧本身就是内容就绪的证据，旋转项不再否决。
+     */
+    private boolean coverConfigurationMatches(Session s,Object window,boolean ignoreRotation)throws Exception{
         if(((WindowManager.LayoutParams)a.field(window,"mAttrs")).type==WindowManager.LayoutParams.TYPE_APPLICATION_STARTING)return false;
         if(a.integer(s.task,"getWindowingMode")!=(s.coverFullscreen?1:5))return false;
         Configuration reported=(Configuration)a.call(a.field(window,"mLastReportedConfiguration"),"getMergedConfiguration");
         Object wc=a.field(reported,"windowConfiguration"),display=a.call(s.task,"getDisplayContent");
         if(display==null||a.integer(wc,"getWindowingMode")!=(s.coverFullscreen?1:5)
-            ||a.integer(wc,"getRotation")!=a.integer(display,"getRotation"))return false;
+            ||!ignoreRotation&&a.integer(wc,"getRotation")!=a.integer(display,"getRotation"))return false;
         Rect actual=(Rect)a.call(wc,"getBounds"),expected=s.coverFullscreen?(Rect)a.call(display,"getBounds"):new Rect(0,0,s.placement.width(),s.placement.height());
         return actual.width()==expected.width()&&actual.height()==expected.height();
     }
@@ -1987,9 +2147,15 @@ final class WindowEngine {
         if(lock==null)return;
         try{synchronized(lock){
             Object task=a.call(window,"getTask");Session s=coverTasks.get(task);
-            if(s==null||s.cover==null||a.call(task,"getTopVisibleAppMainWindow")!=window
+            // 遮罩已摘但入场 kick 还在等真实绘制时也要记录这一帧。
+            if(s==null)s=sessionFor(task);
+            if(s==null||a.call(task,"getTopVisibleAppMainWindow")!=window
                 ||seq<(Integer)a.field(window,"mSyncSeqId"))return;
-            if(coverConfigurationMatches(s,window))s.coverDrawn=true;
+            if(s.cover==null&&!s.entryNeedsFreshDraw)return;
+            if(coverConfigurationMatches(s,window,true)){
+                if(!s.entryFreshDraw)log.accept("ENTRY_FRESH_DRAW task="+s.taskId);
+                s.entryFreshDraw=true;s.coverDrawn=true;
+            }
         }}catch(Throwable error){log.accept("COVER_DRAW_CHECK_FAILED "+FrameworkAccess.reason(error));}
     }
     private void pollCover(Session s,TaskCover cover){
@@ -2007,7 +2173,11 @@ final class WindowEngine {
                         // A hot/onNewIntent launch can reuse an already drawn window without
                         // another finishDrawing callback. Native draw state and current config
                         // still have to match; a starting snapshot never counts as app content.
-                        boolean drawn=main!=null&&a.bool(main,"isDrawn")&&coverConfigurationMatches(s,main);
+                        // Bug3 例外：最近任务接管的入场 isDrawn 是残留值，必须等接管后
+                        // 的真实绘制（entryFreshDraw），否则遮罩放行后是黑窗。
+                        boolean drawn=main!=null&&EntryDrawPolicy.coverReadyDraw(
+                            s.entryNeedsFreshDraw,s.entryFreshDraw,a.bool(main,"isDrawn"),
+                            coverConfigurationMatches(s,main,s.entryFreshDraw));
                         if(drawn)s.coverDrawn=true;
                         boolean ready=s.coverDrawn&&drawn&&a.bool(main,"isVisible")&&!a.presentationLeashed(s.task);
                         if(s.coverFullscreen){
@@ -2122,7 +2292,8 @@ final class WindowEngine {
                 // 后台关闭（贴边拖到底部）的任务不会聚焦，原来的前台刷新永远等不到；
                 // 客户端已按恢复后的全屏 bounds 重报且已绘制时，允许后台刷新一次，
                 // 否则卡片一直用进入小窗前的旧快照。严格等宽高挡住小窗逻辑画布，
-                // 横竖屏只是宽高互换，判定不变。不释放历史条目：hideRecents 仍等前台全屏。
+                // 横竖屏只是宽高互换，判定不变。不释放历史条目：等前台全屏再刷新一次并释放
+                // （hideRecent 已改可见性驱动，不再靠历史条目隐藏卡片）。
                 else backgroundReady=reportedFullscreen&&SnapshotPolicy.backgroundRefreshReady(
                     new SnapshotPolicy.Refresh(ours,mode,animating,drawn,
                         expected.width(),expected.height(),actual.width(),actual.height(),
@@ -2154,7 +2325,7 @@ final class WindowEngine {
     }
     private void notifyRecents(){
         try{synchronized(lock){a.call(a.field(atm,"mTaskChangeNotificationController"),"notifyTaskStackChanged");}}
-        catch(Exception e){log.accept("RECENTS_REFRESH_FAILED "+FrameworkAccess.reason(e));}
+        catch(Throwable e){log.accept("RECENTS_REFRESH_FAILED "+FrameworkAccess.reason(e));}
     }
     /**
      * 原生快照捕获守卫（recordSnapshot/createSnapshot Hook 调用）。
@@ -2171,12 +2342,21 @@ final class WindowEngine {
             +" restoring="+s.state().restoring()+" edgeHidden="+s.edgeHidden);
         return true;
     }
+    /**
+     * 「小窗任务不进最近任务」判定（recentVisible Hook 调用，WM 锁路径）。
+     * 可见性驱动：仅当任务有存活会话且窗口当前可见（占可见槽位、非贴边
+     * 隐藏、非 closing/restoring、非停放）时隐藏卡片；贴边、滑底关闭、
+     * 会话结束即恢复显示，各转换点负责 notifyRecents 刷新列表。
+     * 不再靠 history 条目隐藏到下一次前台全屏——history 只留给快照刷新轮询。
+     * 这里不取 lock、不做反射：sessions/pinned 是不可变快照列表，
+     * active/hideRecents/state/edgeHidden 都是 volatile，避免 WM 锁内重入/死锁
+     * （与 suppressSnapshotCapture 同一约束）。
+     */
     boolean hideRecent(Object task){
-        if(!hideRecents)return false;
-        try{
-            if(!owns(task)&&a.integer(task,"getWindowingMode")==1&&a.focused.invoke(root)==task)return false;
-            return matches(task,history.get((Integer)a.field(task,"mTaskId")));
-        }catch(Exception e){return false;}
+        Session s=sessionFor(task);
+        return RecentsPolicy.hide(new RecentsPolicy.Facts(hideRecents,s!=null,visible(s),
+            s!=null&&s.edgeHidden,s!=null&&s.state().restoring(),
+            s!=null&&s.state().closing(),s!=null&&s.state().parked()));
     }
     boolean preserveImmersive(Object policy,Object focused){
         Session s=active;if(s==null||s.state().restoring()||focused==null)return false;
@@ -2272,8 +2452,16 @@ final class WindowEngine {
     // Native Task resume is gated on focusability, also used to choose Home and
     // recents' running task. Keep that gate intact. A visible mini can use the
     // same native fragment lifecycle path without becoming the focused task.
-    private void resumeMini(Session s){
-        if(s==null||!WindowLifecycle.resumeMini(visibleResumeReady,visible(s),s.state().frame(),s.state().transitioning(),s.backRequested))return;
+    private void resumeMini(Session s){resumeMini(s,false);}
+    /**
+     * @param entry 入场绘制 kick 专用：入场期 transitioning 恒真，常规门会把
+     *        恢复挡到遮罩结束之后，而遮罩又在等 activity 绘制——互相等待正是
+     *        Bug3 黑窗的一环。入场期仍走同一套 shouldResumeMiniActivity 校验，
+     *        只放宽 transitioning 这一项。
+     */
+    private void resumeMini(Session s,boolean entry){
+        if(s==null||!WindowLifecycle.resumeMini(visibleResumeReady,visible(s),s.state().frame(),
+            !entry&&s.state().transitioning(),s.backRequested))return;
         try{
             Object top=a.call(s.task,"topRunningActivity");if(top==null)return;
             String state=String.valueOf(a.call(top,"getState"));
@@ -2850,6 +3038,7 @@ final class WindowEngine {
     private void failure(Session s, Throwable e) {
         // Disarm transform hooks before posting recovery; never throw into a WM caller.
         s.advance(WindowSessionState.Event.FAIL);
+        notifyRecents();
         if (handler != null) handler.post(() -> { if (sessions.contains(s)) recover("适配异常：" + FrameworkAccess.reason(e)); });
     }
     private boolean continueHidden(Session s){
@@ -3094,14 +3283,16 @@ final class WindowEngine {
             if(sessions.stream().noneMatch(other->other.uid==s.uid))audio.setMuted(s.uid,false);
         });
         // Successful foreground restoration already verified native fullscreen mode.
-        // Release its history now: waiting for focused/drawn polling lets a quick
-        // swipe into recents hide this task again as soon as it loses focus.
-        // Background restores keep their history, including parked linked tasks.
+        // Release its history now so snapshot polling stops; background restores
+        // keep theirs for the one background snapshot refresh. History no longer
+        // drives recents hiding (visibility does), so it must not gate the notify:
+        // session end always refreshes recents, foreground or background close.
         if(s.restoreForeground){
             history.removed(s.taskId);history.clearFullscreen(s.taskId);
-            saveHistory();notifyRecents();
+            saveHistory();
             log.accept("HISTORY_FULLSCREEN_RELEASED task="+s.taskId+" source=foreground-restore");
         }
+        notifyRecents();
         s.rotation.clear();s.rotationTransitions.clear();
         if(s.rotationMask!=null){
             if(s.rotationMask.holding())s.rotationMask.transfer();
@@ -3273,6 +3464,8 @@ final class WindowEngine {
                 }
             }
         }
+            // 整组进入 restoring 且让出可见槽位（关闭/全屏/淘汰/任务结束），卡片恢复。
+            notifyRecents();
             restoreGroup(group,0);report("SLOT_RESTORING");
         }catch(Throwable e){recover("窗口恢复失败："+FrameworkAccess.reason(e));}
     }
@@ -3378,6 +3571,8 @@ final class WindowEngine {
                     }
                 }
                 sessions=java.util.List.copyOf(ordered);recovering=true;active=null;clearPinned();recoveryRetryState.begin();
+                // 全部会话进入 restoring、窗口消失，卡片恢复显示。
+                notifyRecents();
             }
             if(sessions.isEmpty()){
                 recovering=false;pendingRecovery=null;recoveryRetryState.resetWaits();journal.delete();notifyRecents();note("RESTORED："+why);return;

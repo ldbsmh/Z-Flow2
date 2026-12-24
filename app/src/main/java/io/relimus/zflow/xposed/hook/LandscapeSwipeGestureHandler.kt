@@ -2,21 +2,29 @@ package io.relimus.zflow.xposed.hook
 
 import android.content.Context
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import io.relimus.zflow.gesture.DropTargetGeometry
+import io.relimus.zflow.gesture.DropTargetRect
 
 object LandscapeSwipeGestureHandler {
 
     /*
-     * 当前设备的 Quickstep 在横屏时仍可能报告 ROTATION_0，
-     * 实际 Surface 坐标映射符合 ROTATION_270。
+     * 当前设备的 Quickstep 在横屏时某个来源仍可能报告 ROTATION_0，
+     * 以前只看 WindowManager.defaultDisplay.rotation 一个来源，
+     * 报告 0 就盲猜 ROTATION_270；手机转到另一侧横屏（实际
+     * ROTATION_90）时猜错 180°，提示框落到物理左下角（Bug2）。
+     *
+     * 现在从多个来源收集报告旋转，任一来源报告了明确的非零旋转
+     * 就以它为准（见 DropTargetGeometry.resolveEffectiveRotation），
+     * 全部报告 0 时才回退到实测的 ROTATION_270。
      */
-    private const val FALLBACK_LANDSCAPE_ROTATION =
-        Surface.ROTATION_270
 
     private val locationScreenRect = Rect()
     private val convertedScreenRect = Rect()
@@ -28,12 +36,20 @@ object LandscapeSwipeGestureHandler {
     @Volatile
     private var parentUsesNaturalCoordinates = false
 
+    /** 各来源报告的旋转（按可信度排序），供判定与诊断日志对照。 */
     @Volatile
-    private var reportedRotation = Surface.ROTATION_0
+    private var reportedRotations: List<Int> = emptyList()
 
     @Volatile
     private var effectiveRotation =
-        FALLBACK_LANDSCAPE_ROTATION
+        DropTargetGeometry.FALLBACK_LANDSCAPE_ROTATION
+
+    /** 最近一次摆放用的边距；命中矩形按物理右上角直算时要用。 */
+    @Volatile
+    private var positionedMarginRight: Int? = null
+
+    @Volatile
+    private var positionedMarginTop: Int? = null
 
     @Volatile
     private var realScreenWidth = 0
@@ -61,8 +77,11 @@ object LandscapeSwipeGestureHandler {
         parentUsesNaturalCoordinates = false
 
         // 旋转/尺寸一并清掉，避免下一轮横屏沿用上一轮的坐标系判定。
-        reportedRotation = Surface.ROTATION_0
-        effectiveRotation = FALLBACK_LANDSCAPE_ROTATION
+        reportedRotations = emptyList()
+        effectiveRotation =
+            DropTargetGeometry.FALLBACK_LANDSCAPE_ROTATION
+        positionedMarginRight = null
+        positionedMarginTop = null
         realScreenWidth = 0
         realScreenHeight = 0
         naturalWidth = 0
@@ -73,6 +92,19 @@ object LandscapeSwipeGestureHandler {
 
     fun isActive(): Boolean = active
 
+    /**
+     * 当前显示是否横屏（按真实屏幕尺寸判定，不看应用名单）。
+     *
+     * 提示框形态不能只看横屏名单：屏幕已横屏但应用不在名单里时，
+     * 若仍走竖屏定位，提示框会按竖屏坐标摆、命中也对不上 raw 坐标。
+     * 顺带刷新旋转/尺寸状态，后续摆放直接复用。
+     */
+    fun isDisplayLandscape(context: Context): Boolean {
+        updateDisplayState(context)
+        updateEffectiveRotation()
+        return realScreenWidth > realScreenHeight
+    }
+
     fun debugState(): String {
         return buildString {
             append("active=")
@@ -81,8 +113,13 @@ object LandscapeSwipeGestureHandler {
             append(" parentNatural=")
             append(parentUsesNaturalCoordinates)
 
-            append(" reportedRotation=")
-            append(rotationName(reportedRotation))
+            append(" reportedRotations=")
+            append(
+                reportedRotations.joinToString(
+                    prefix = "[",
+                    postfix = "]"
+                ) { rotationName(it) }
+            )
 
             append(" effectiveRotation=")
             append(rotationName(effectiveRotation))
@@ -126,6 +163,9 @@ object LandscapeSwipeGestureHandler {
 
         updateDisplayState(target.context)
         updateEffectiveRotation()
+
+        positionedMarginRight = marginRight
+        positionedMarginTop = marginTop
 
         naturalWidth = parent.width
         naturalHeight = parent.height
@@ -211,51 +251,26 @@ object LandscapeSwipeGestureHandler {
         naturalWidth = parent.width
         naturalHeight = parent.height
 
-        val maxX =
-            (naturalWidth - target.width)
-                .coerceAtLeast(0)
-
-        val maxY =
-            (naturalHeight - target.height)
-                .coerceAtLeast(0)
-
         /*
-         * 按当前 effectiveRotation 把「物理横屏右上角」换算回自然坐标系，
-         * 与 updateHitRects 的 convertedScreenRect 用同一套映射：
-         *
-         * ROTATION_270：自然右下角 → 物理右上角（当前设备的映射）
-         * ROTATION_90 ：自然左上角 → 物理右上角
-         * ROTATION_180：自然左下角 → 物理右上角
-         * ROTATION_0  ：自然右上角 → 物理右上角
-         *
-         * 以前这里写死 ROTATION_270 的右下角，设备转到 ROTATION_90 时
-         * 提示框会落到物理左下角。
+         * 按当前 effectiveRotation 把「物理右上角」换算回自然坐标系。
+         * 几何在 gesture-core 的 DropTargetGeometry 里，四种旋转的
+         * 摆放↔物理换算互逆性有单测覆盖；这里只负责把结果写到 View。
+         * effectiveRotation 的来源见 updateDisplayState：多来源报告，
+         * 不再在报告 ROTATION_0 时盲猜 270（Bug2 的左下角来源）。
          */
-        val (targetNaturalX, targetNaturalY) = when (effectiveRotation) {
-            Surface.ROTATION_90 ->
-                marginTop to marginRight
+        val position =
+            DropTargetGeometry.naturalTopRightPosition(
+                rotation = effectiveRotation,
+                naturalWidth = naturalWidth,
+                naturalHeight = naturalHeight,
+                targetWidth = target.width,
+                targetHeight = target.height,
+                marginRight = marginRight,
+                marginTop = marginTop
+            )
 
-            Surface.ROTATION_180 ->
-                marginRight to
-                    (naturalHeight - target.height - marginTop)
-
-            Surface.ROTATION_270 ->
-                (naturalWidth - target.width - marginTop) to
-                    (naturalHeight - target.height - marginRight)
-
-            else ->
-                (naturalWidth - target.width - marginRight) to marginTop
-        }
-
-        target.x =
-            targetNaturalX
-                .coerceIn(0, maxX)
-                .toFloat()
-
-        target.y =
-            targetNaturalY
-                .coerceIn(0, maxY)
-                .toFloat()
+        target.x = position.x.toFloat()
+        target.y = position.y.toFloat()
     }
 
     fun updateHitRects(
@@ -308,38 +323,52 @@ object LandscapeSwipeGestureHandler {
             (view.y + view.height).toInt() + extra
         )
 
-        when (effectiveRotation) {
-            Surface.ROTATION_90 -> {
-                convertedScreenRect.set(
-                    naturalHeight - naturalRect.bottom,
-                    naturalRect.left,
-                    naturalHeight - naturalRect.top,
-                    naturalRect.right
+        /*
+         * 命中矩形直接按 raw 坐标系的物理右上角算（当前方向的物理
+         * 尺寸 + 摆放边距），不把自然矩形按 effectiveRotation 换算：
+         * 触发区位置因此不依赖旋转判定，手指拖到物理右上角必然命中，
+         * 视觉位置则由摆放换算负责，两者不再互相掩盖误差。
+         *
+         * 还没摆放过（边距未知）时退回旧的自然→物理换算。
+         */
+        val marginRight = positionedMarginRight
+        val marginTop = positionedMarginTop
+        val hitRect = if (marginRight != null && marginTop != null) {
+            val (physicalWidth, _) =
+                DropTargetGeometry.physicalSize(
+                    rotation = effectiveRotation,
+                    naturalWidth = naturalWidth,
+                    naturalHeight = naturalHeight,
+                    realWidth = realScreenWidth,
+                    realHeight = realScreenHeight
                 )
-            }
-
-            Surface.ROTATION_270 -> {
-                convertedScreenRect.set(
-                    naturalRect.top,
-                    naturalWidth - naturalRect.right,
-                    naturalRect.bottom,
-                    naturalWidth - naturalRect.left
+            DropTargetGeometry.physicalTopRightHitRect(
+                physicalWidth = physicalWidth,
+                targetWidth = view.width,
+                targetHeight = view.height,
+                marginRight = marginRight,
+                marginTop = marginTop,
+                extra = extra
+            )
+        } else {
+            DropTargetGeometry.naturalRectToPhysical(
+                rotation = effectiveRotation,
+                naturalWidth = naturalWidth,
+                naturalHeight = naturalHeight,
+                rect = DropTargetRect(
+                    left = naturalRect.left,
+                    top = naturalRect.top,
+                    right = naturalRect.right,
+                    bottom = naturalRect.bottom
                 )
-            }
-
-            Surface.ROTATION_180 -> {
-                convertedScreenRect.set(
-                    naturalWidth - naturalRect.right,
-                    naturalHeight - naturalRect.bottom,
-                    naturalWidth - naturalRect.left,
-                    naturalHeight - naturalRect.top
-                )
-            }
-
-            else -> {
-                convertedScreenRect.set(naturalRect)
-            }
+            )
         }
+        convertedScreenRect.set(
+            hitRect.left,
+            hitRect.top,
+            hitRect.right,
+            hitRect.bottom
+        )
     }
 
     fun isPointerInside(event: MotionEvent): Boolean {
@@ -351,8 +380,8 @@ object LandscapeSwipeGestureHandler {
          * 单一坐标系命中，不取并集：
          *
          * MotionEvent.rawX/rawY 是物理屏幕坐标。父容器用自然坐标系时，
-         * 唯一可信的命中矩形是按 effectiveRotation 换算出的
-         * convertedScreenRect；父容器已是物理坐标系时用
+         * 唯一可信的命中矩形是按物理右上角直算的 convertedScreenRect
+         * （raw 坐标 + 当前方向物理尺寸）；父容器已是物理坐标系时用
          * getLocationOnScreen 的 locationScreenRect。
          *
          * 以前把 location/converted/natural 三个矩形分别与 raw、local、
@@ -369,52 +398,84 @@ object LandscapeSwipeGestureHandler {
     }
 
     private fun updateEffectiveRotation() {
+        // 判定规则在 gesture-core：任一来源报告明确旋转就用它，
+        // 全部报告 ROTATION_0 时才按真实尺寸回退（横屏猜 270）。
         effectiveRotation =
-            when (reportedRotation) {
-                // 报告了明确旋转就以它为准（90/180/270 各选各的映射，
-                // 不能一律当 270）。
-                Surface.ROTATION_90,
-                Surface.ROTATION_180,
-                Surface.ROTATION_270 -> {
-                    reportedRotation
-                }
-
-                else -> {
-                    // 报告 ROTATION_0 但真实屏幕是横屏：Quickstep 在横屏
-                    // 应用里仍报 0 的设备怪癖，此时 Surface 映射实测为
-                    // ROTATION_270；真实屏幕也是竖屏则就是 ROTATION_0。
-                    if (realScreenWidth > realScreenHeight) {
-                        FALLBACK_LANDSCAPE_ROTATION
-                    } else {
-                        Surface.ROTATION_0
-                    }
-                }
-            }
+            DropTargetGeometry.resolveEffectiveRotation(
+                reportedRotations = reportedRotations,
+                realWidth = realScreenWidth,
+                realHeight = realScreenHeight
+            )
     }
 
     @Suppress("DEPRECATION")
     private fun updateDisplayState(context: Context) {
-        try {
+        /*
+         * 从多个来源收集旋转，按可信度排序。单个来源在横屏下报告
+         * ROTATION_0 是已知怪癖（Bug2），不能让它盖掉其他来源的
+         * 明确报告；全部来源都失败时保留上次结果。
+         */
+        val rotations = mutableListOf<Int>()
+        var metricsWidth = 0
+        var metricsHeight = 0
+
+        // 1) DisplayManager 的默认显示：系统侧的显示状态。
+        runCatching {
+            val displayManager =
+                context.getSystemService(DisplayManager::class.java)
+            val display =
+                displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                rotations.add(display.rotation)
+                val metrics = DisplayMetrics()
+                display.getRealMetrics(metrics)
+                metricsWidth = metrics.widthPixels
+                metricsHeight = metrics.heightPixels
+            }
+        }
+
+        // 2) 当前 Context 关联的 Display。
+        runCatching {
+            rotations.add(context.display.rotation)
+        }
+
+        // 3) 旧来源 WindowManager.defaultDisplay（保留兼容与尺寸兜底）。
+        runCatching {
             val windowManager =
                 context.getSystemService(
                     Context.WINDOW_SERVICE
                 ) as WindowManager
+            rotations.add(windowManager.defaultDisplay.rotation)
+            if (metricsWidth <= 0 || metricsHeight <= 0) {
+                val metrics = DisplayMetrics()
+                windowManager.defaultDisplay.getRealMetrics(metrics)
+                metricsWidth = metrics.widthPixels
+                metricsHeight = metrics.heightPixels
+            }
+        }
 
-            val metrics = DisplayMetrics()
+        // 4) 窗口配置里的旋转（隐藏 API，反射读取；失败就跳过）。
+        //    竖屏锁定的 recents 窗口被合成器旋转时，这里可能正是
+        //    能区分 90/270 的那个值。
+        runCatching {
+            val configuration = context.resources.configuration
+            val windowConfiguration = configuration.javaClass
+                .getField("windowConfiguration")
+                .get(configuration)
+            val rotation = windowConfiguration?.javaClass
+                ?.getMethod("getRotation")
+                ?.invoke(windowConfiguration) as? Int
+            if (rotation != null) {
+                rotations.add(rotation)
+            }
+        }
 
-            windowManager.defaultDisplay
-                .getRealMetrics(metrics)
-
-            realScreenWidth =
-                metrics.widthPixels
-
-            realScreenHeight =
-                metrics.heightPixels
-
-            reportedRotation =
-                windowManager.defaultDisplay.rotation
-        } catch (_: Throwable) {
-            // 保留上次结果和 ROTATION_270 回退。
+        if (rotations.isNotEmpty()) {
+            reportedRotations = rotations
+        }
+        if (metricsWidth > 0 && metricsHeight > 0) {
+            realScreenWidth = metricsWidth
+            realScreenHeight = metricsHeight
         }
     }
 

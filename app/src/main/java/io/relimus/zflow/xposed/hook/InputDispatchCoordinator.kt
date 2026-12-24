@@ -433,6 +433,7 @@ internal class InputDispatchCoordinator(
                         "local=(${event.x},${event.y}) " +
                         "pointerCount=${event.pointerCount} " +
                         "portraitHit=${PortraitSwipeGestureHandler.debugState()} " +
+                        "landscapeHit=${LandscapeSwipeGestureHandler.debugState()} " +
                         "downCount=$host.inputDownCount"
                 )
             }
