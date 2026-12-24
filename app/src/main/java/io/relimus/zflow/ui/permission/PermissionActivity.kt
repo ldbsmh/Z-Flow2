@@ -17,6 +17,7 @@ import io.relimus.zflow.app.ZFlow
 import io.relimus.zflow.databinding.ActivityPermissionBinding
 import io.relimus.zflow.xposed.hook.utils.HookTest
 import io.relimus.zflow.ui.splash.SplashActivity
+import io.relimus.zflow.utils.PermissionGate
 import io.relimus.zflow.utils.PermissionUtils
 import io.relimus.zflow.service.KeepAliveService
 
@@ -53,21 +54,42 @@ class PermissionActivity : AppCompatActivity(), View.OnClickListener {
                 startActivity(Intent(this, SplashActivity::class.java))
                 finish()
             } else {
+                // 无障碍是当前模式的必需项却未开启时，给明确提示而不是笼统的「缺权限」。
+                val message = if (isAccessibilityRequired() &&
+                    !PermissionUtils.isAccessibilitySettingsOn(this)
+                ) {
+                    R.string.require_accessibility
+                } else {
+                    R.string.no_permission
+                }
                 Snackbar
-                    .make(binding.root, getString(R.string.no_permission), Snackbar.LENGTH_SHORT)
+                    .make(binding.root, getString(message), Snackbar.LENGTH_SHORT)
                     .setAnchorView(binding.fab)
                     .show()
             }
         }
     }
 
+    /** 当前服务类型是否依赖无障碍：无障碍保活模式必需，前台服务模式不需要。 */
+    private fun isAccessibilityRequired(): Boolean {
+        val sp = getSharedPreferences(ZFlow.APP_SETTINGS_NAME, MODE_PRIVATE)
+        return sp.getInt("service_type", KeepAliveService.SERVICE_TYPE) ==
+            KeepAliveService.SERVICE_TYPE
+    }
+
     private fun checkPermission(): Boolean {
-        val r0 = checkXposedPermission()
-        checkKeepAliveService()
+        val xposedActive = checkXposedPermission()
+        // 放行必须纳入无障碍状态：旧实现丢弃了 checkKeepAliveService 的返回值，
+        // 没开无障碍也能进主界面，随后悬浮球静默不工作。
+        val accessibilityEnabled = checkKeepAliveService()
+        val overlayGranted = checkOverlayPermission()
 
-        val r3 = checkOverlayPermission()
-
-        return r0 && r3
+        return PermissionGate.canProceed(
+            xposedActive = xposedActive,
+            overlayGranted = overlayGranted,
+            accessibilityEnabled = accessibilityEnabled,
+            accessibilityRequired = isAccessibilityRequired(),
+        )
     }
 
     private fun checkOverlayPermission(): Boolean {

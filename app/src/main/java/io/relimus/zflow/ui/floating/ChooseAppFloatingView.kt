@@ -28,7 +28,9 @@ import io.relimus.zflow.R
 import io.relimus.zflow.room.DatabaseRepository
 import io.relimus.zflow.room.FreeFormAppsEntity
 import io.relimus.zflow.ui.view.WaveSideBarView
+import io.relimus.zflow.utils.InstallState
 import io.relimus.zflow.utils.PackageUtils
+import io.relimus.zflow.utils.PinyinKeys
 import io.relimus.zflow.utils.cast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -217,18 +219,26 @@ class ChooseAppFloatingView(
         val recyclerView: RecyclerView = recyclerAppsLayout.findViewById(R.id.recycler_view)
         container?.addView(recyclerAppsLayout)
 
+        // 只有确证未安装（NOT_INSTALLED）才清理收藏：用户锁定/暂停、PM 异常、
+        // 拿不到目标用户的 handle（跨用户查不到 ≠ 全局未安装）都保守保留，
+        // 否则工作资料一锁定就会把收藏永久删掉。
         val noInstallAppsList = ArrayList<FreeFormAppsEntity>()
-        allFreeFormApps?.forEach {
-            if (it.userId == 0) {
-                if (!PackageUtils.hasInstallThisPackage(it.packageName, context.packageManager)) {
-                    noInstallAppsList.add(it)
-                }
+        allFreeFormApps?.forEach { entity ->
+            val state = if (entity.userId == PackageUtils.currentUserId()) {
+                // PackageManager 只能查当前用户；收藏属于其它用户时不能走这条路。
+                PackageUtils.installState(entity.packageName, context.packageManager)
             } else {
-                val userHandle =
-                    if (userHandleMap.containsKey(it.userId)) userHandleMap[it.userId]!! else userHandleMap[0]!!
-                if (!PackageUtils.hasInstallThisPackageWithUserId(it.packageName, launcherApps, userHandle)) {
-                    noInstallAppsList.add(it)
+                val userHandle = PackageUtils.resolveUserHandle(userHandleMap, entity.userId)
+                if (userHandle == null) {
+                    InstallState.UNKNOWN
+                } else {
+                    PackageUtils.installStateWithUserId(
+                        entity.packageName, launcherApps, userHandle, userManager
+                    )
                 }
+            }
+            if (PackageUtils.shouldRemoveFavorite(state)) {
+                noInstallAppsList.add(entity)
             }
         }
         noInstallAppsList.forEach {
@@ -324,10 +334,12 @@ class ChooseAppFloatingView(
                     }
                 }
 
+                // 存取统一用 PinyinKeys.mapKey（String），避免键类型不一致查不到值；
+                // 先清空，免得上次列表的残留键影响本次排序。
+                appsPinyinMap.clear()
                 allAppsList.forEach {
-                    // 空标签的坏数据归入"#"桶，避免取首字符越界
-                    appsPinyinMap[it.label.toString()] =
-                        it.label.firstOrNull()?.let { c -> Pinyin.toPinyin(c) } ?: "#"
+                    appsPinyinMap[PinyinKeys.mapKey(it.label)] =
+                        PinyinKeys.sortKey(it.label) { c -> Pinyin.toPinyin(c) }
                 }
                 Collections.sort(allAppsList, PinyinComparable())
 
@@ -448,7 +460,11 @@ class ChooseAppFloatingView(
 
     inner class PinyinComparable : Comparator<LauncherActivityInfo> {
         override fun compare(o1: LauncherActivityInfo?, o2: LauncherActivityInfo?): Int {
-            return appsPinyinMap[o1!!.label]!!.compareTo(appsPinyinMap[o2!!.label]!!)
+            // 键与存入时一致（label 的 String 形式）；查不到/空标签退回 "#"，
+            // 不再 !! 强解导致排序中途 NPE 崩掉整个列表构建。
+            val k1 = appsPinyinMap[PinyinKeys.mapKey(o1?.label)] ?: PinyinKeys.FALLBACK_BUCKET
+            val k2 = appsPinyinMap[PinyinKeys.mapKey(o2?.label)] ?: PinyinKeys.FALLBACK_BUCKET
+            return k1.compareTo(k2)
         }
     }
 

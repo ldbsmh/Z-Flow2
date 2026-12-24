@@ -168,13 +168,27 @@ class AppsRecyclerAdapter(
         onBindViewHolder(holder, position)
     }
 
+    override fun onViewRecycled(holder: ViewHolder) {
+        // 回收时先掐掉旧 Glide 请求与全部监听，复用前不残留上一个应用。
+        Glide.with(holder.icon).clear(holder.icon)
+        holder.itemView.setOnClickListener(null)
+        holder.itemView.setOnLongClickListener(null)
+        holder.switch.setOnCheckedChangeListener(null)
+        super.onViewRecycled(holder)
+    }
+
     @SuppressLint("SetTextI18n")
     private fun bind(holder: ViewHolder, info: LauncherActivityInfo) {
         val appInfo = info.applicationInfo
         holder.name.text = info.label?.toString() ?: appInfo.packageName
         holder.packageName.text = appInfo.packageName
+        // 先 clear 旧请求再加载并给占位图：否则复用行会先闪上一个应用的图标，
+        // 旧请求晚到时还会盖掉新图标。
+        Glide.with(holder.icon).clear(holder.icon)
         Glide.with(holder.icon)
             .load(info.getBadgedIcon(0))
+            .placeholder(android.R.drawable.sym_def_app_icon)
+            .error(android.R.drawable.sym_def_app_icon)
             .transition(DrawableTransitionOptions.withCrossFade())
             .into(holder.icon)
 
@@ -182,6 +196,10 @@ class AppsRecyclerAdapter(
         holder.switch.setOnCheckedChangeListener(null)
         holder.switch.isChecked = key in checkedKeys
 
+        // 每次绑定都重设 click 并清掉 long-click（本列表无长按动作），
+        // 防止复用行残留上一个应用的监听误触发。
+        holder.itemView.setOnLongClickListener(null)
+        holder.itemView.isLongClickable = false
         holder.itemView.setOnClickListener { toggle(key, info, it.context) }
         holder.switch.setOnCheckedChangeListener { _, isChecked ->
             if (isChecked == (key in checkedKeys)) return@setOnCheckedChangeListener

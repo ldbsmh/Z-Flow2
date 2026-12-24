@@ -7,6 +7,7 @@ import android.os.UserManager
 import android.view.Menu
 import android.view.MenuItem
 import android.widget.Filter
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.ViewModelProvider
@@ -69,6 +70,19 @@ class ChooseAppsActivity : AppCompatActivity() {
                 is ChooseAppsViewModel.LoadState.Loading -> Unit
                 is ChooseAppsViewModel.LoadState.Failed -> hideLoading()
                 is ChooseAppsViewModel.LoadState.Success -> render(type, state)
+            }
+        }
+
+        // 写失败已回滚勾选态，这里提示原因；加载失败也不再伪装成空名单
+        viewModel.writeError.observe(this) { message ->
+            if (message != null) {
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                viewModel.clearWriteError()
+            }
+        }
+        viewModel.loadError.observe(this) { message ->
+            if (message != null) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
         }
 

@@ -16,6 +16,7 @@ import android.view.ContextThemeWrapper;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
 
 import io.relimus.zflow.R;
 import com.qauxv.util.SavedInstanceStatePatchedClassReferencer;
@@ -70,7 +71,7 @@ public class CommonContextWrapper extends ContextThemeWrapper {
     }
 
     @Nullable
-    private static Configuration recreateNighModeConfig(@NonNull Context base, int uiNightMode) {
+    private static Configuration recreateNightModeConfig(@NonNull Context base, int uiNightMode) {
         Objects.requireNonNull(base, "base is null");
         Configuration baseConfig = base.getResources().getConfiguration();
         if ((baseConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == uiNightMode) {
@@ -79,6 +80,24 @@ public class CommonContextWrapper extends ContextThemeWrapper {
         Configuration conf = new Configuration();
         conf.uiMode = uiNightMode | (baseConfig.uiMode & ~Configuration.UI_MODE_NIGHT_MASK);
         return conf;
+    }
+
+    /**
+     * 期望的夜间模式：以 AppCompatDelegate 的全局设置为准。
+     * 旧实现把 base 自身的 uiMode 传回去，与 base 恒相等，
+     * recreateNightModeConfig 永远返回 null，夜间修正是死代码。
+     * FOLLOW_SYSTEM / 未指定时沿用 base（系统）的值，即不做 override。
+     */
+    private static int desiredUiNightMode(@NonNull Context base) {
+        switch (AppCompatDelegate.getDefaultNightMode()) {
+            case AppCompatDelegate.MODE_NIGHT_YES:
+                return Configuration.UI_MODE_NIGHT_YES;
+            case AppCompatDelegate.MODE_NIGHT_NO:
+                return Configuration.UI_MODE_NIGHT_NO;
+            default:
+                return base.getResources().getConfiguration().uiMode
+                        & Configuration.UI_MODE_NIGHT_MASK;
+        }
     }
 
     @NonNull
@@ -135,7 +154,7 @@ public class CommonContextWrapper extends ContextThemeWrapper {
             return base;
         }
         return new CommonContextWrapper(base, R.style.Theme_ZFlow,
-                recreateNighModeConfig(base, base.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK));
+                recreateNightModeConfig(base, desiredUiNightMode(base)));
     }
 
     @NonNull

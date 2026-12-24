@@ -17,6 +17,12 @@ import io.relimus.zflow.utils.PermissionUtils
 class FloatingActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 本页的职责是「翻转一次开关就 finish」：重建（旋转/进程恢复）时
+        // savedInstanceState 非空说明已经翻转过，再翻一次会把开关翻回去。
+        if (savedInstanceState != null) {
+            finish()
+            return
+        }
         setContentView(R.layout.activity_floating)
 
         val sp = getSharedPreferences(ZFlow.APP_SETTINGS_NAME, MODE_PRIVATE)

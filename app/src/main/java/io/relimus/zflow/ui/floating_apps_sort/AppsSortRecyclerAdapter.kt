@@ -16,20 +16,22 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import io.relimus.zflow.R
 import io.relimus.zflow.room.FreeFormAppsEntity
+import io.relimus.zflow.utils.PackageUtils
 import io.relimus.zflow.utils.cast
+import kotlinx.coroutines.CancellationException
 
 /**
  * 小窗应用排序列表。
  *
- * 数据源由适配器自己持有（[moveItem] 只动内部列表），
- * 拖动结束后由 Activity 调用 [currentList] 一次性落库。
+ * Adapter 只建一次，数据经 [submitList] 整体替换（内部拷贝，不持有
+ * 外部可变列表的活引用）；[moveItem] 只动内部列表，拖动结束后由
+ * Activity 调用 [currentList] 拿到副本一次性落库。
  */
 class AppsSortRecyclerAdapter(
-    private val pm: PackageManager,
-    appsList: ArrayList<FreeFormAppsEntity>
+    private val pm: PackageManager
 ) : RecyclerView.Adapter<AppsSortRecyclerAdapter.ViewHolder>() {
 
-    private val items = ArrayList(appsList)
+    private val items = ArrayList<FreeFormAppsEntity>()
 
     private var context: Context? = null
     private var launcherApps: LauncherApps? = null
@@ -44,7 +46,16 @@ class AppsSortRecyclerAdapter(
         val switch: SwitchCompat = itemView.findViewById(R.id.switch_app)
     }
 
-    fun currentList(): List<FreeFormAppsEntity> = items
+    /** 整体替换展示数据（拷贝入参，外部列表后续增删不影响这里）。 */
+    @android.annotation.SuppressLint("NotifyDataSetChanged")
+    fun submitList(newItems: List<FreeFormAppsEntity>) {
+        items.clear()
+        items.addAll(newItems)
+        notifyDataSetChanged()
+    }
+
+    /** 当前顺序的副本：保存时传副本，拖动/回流改内部列表不会污染已提交的保存。 */
+    fun currentList(): List<FreeFormAppsEntity> = ArrayList(items)
 
 
     /** 交换两项位置；失败（位置越界）返回 false。 */
@@ -70,19 +81,45 @@ class AppsSortRecyclerAdapter(
 
     override fun getItemCount(): Int = items.size
 
-    override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        val ctx = context ?: return
-        val entity = items[position]
-        val userHandle = userHandleMap[entity.userId] ?: userHandleMap[0] ?: return
+    override fun onViewRecycled(holder: ViewHolder) {
+        Glide.with(holder.icon).clear(holder.icon)
+        holder.view.setOnClickListener(null)
+        holder.view.setOnLongClickListener(null)
+        holder.switch.setOnCheckedChangeListener(null)
+        super.onViewRecycled(holder)
+    }
 
-        val applicationInfo = try {
-            launcherApps?.getApplicationInfo(entity.packageName, 0, userHandle)
-        } catch (e: Exception) {
+    override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+        val entity = items[position]
+        // 每次绑定先清残留：旧 Glide 请求、click/long-click、开关监听。
+        // 本列表靠拖动排序、无点击动作，监听清掉后不再重设。
+        Glide.with(holder.icon).clear(holder.icon)
+        holder.icon.setImageDrawable(null)
+        holder.view.setOnClickListener(null)
+        holder.view.setOnLongClickListener(null)
+        holder.view.isClickable = false
+        holder.view.isLongClickable = false
+        holder.switch.setOnCheckedChangeListener(null)
+
+        val ctx = context
+        // 安全取 handle：拿不到目标用户的 handle 时不拿主用户冒充查询，
+        // 直接按不可用展示（不删数据）；更不能直接 return 留着复用行的旧内容。
+        val userHandle = PackageUtils.resolveUserHandle(userHandleMap, entity.userId)
+        val applicationInfo = if (ctx == null || userHandle == null) {
             null
+        } else {
+            try {
+                launcherApps?.getApplicationInfo(entity.packageName, 0, userHandle)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
         }
 
-        if (applicationInfo == null) {
-            // 应用可能刚被卸载：显示包名，避免整个列表绑定崩溃
+        if (ctx == null || applicationInfo == null) {
+            // 应用可能刚被卸载/用户锁定：显示包名并清干净，避免整个列表绑定崩溃
+            // 或残留上一个应用的图标与勾选态。
             holder.name.text = entity.packageName
             holder.switch.isChecked = false
             return
@@ -90,6 +127,8 @@ class AppsSortRecyclerAdapter(
 
         Glide.with(ctx)
             .load(applicationInfo.loadIcon(ctx.packageManager))
+            .placeholder(android.R.drawable.sym_def_app_icon)
+            .error(android.R.drawable.sym_def_app_icon)
             .transition(DrawableTransitionOptions.withCrossFade())
             .into(holder.icon)
 

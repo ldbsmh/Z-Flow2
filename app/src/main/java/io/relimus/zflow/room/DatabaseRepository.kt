@@ -8,8 +8,11 @@ import androidx.room.withTransaction
 import io.relimus.zflow.providers.BlacklistProvider
 import io.relimus.zflow.providers.NotificationSettingsProvider
 import io.relimus.zflow.room.MyDatabase.Companion.getDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -41,8 +44,29 @@ class DatabaseRepository(context: Context) {
 
     // ========== 悬浮窗应用列表 ==========
 
+    /**
+     * 新增收藏追加到排序末尾：sortNum 取现有最大值 + 1。
+     * 以前走 DAO insert 不写 sortNum（恒为默认值 0），新应用与排第一的
+     * 应用并列，位置不可预期。已存在的行保持原序号不挪动。
+     * 读最大值与插入在同一事务 + [runWrite] 串行锁内完成，不会并发撞号。
+     */
     suspend fun insertFreeForm(packageName: String, userId: Int) =
-        runWrite("insertFreeForm") { freeFormAppsDao.insert(packageName, userId) }
+        runWrite("insertFreeForm") {
+            database.withTransaction {
+                val existing = freeFormAppsDao.getAllWithUser()
+                if (existing.none { it.packageName == packageName && it.userId == userId }) {
+                    freeFormAppsDao.insertEntities(
+                        listOf(
+                            FreeFormAppsEntity(
+                                sortNum = nextSortNum(existing.map { it.sortNum }),
+                                packageName = packageName,
+                                userId = userId
+                            )
+                        )
+                    )
+                }
+            }
+        }
 
     suspend fun deleteFreeForm(packageName: String, userId: Int) =
         runWrite("deleteFreeForm") { freeFormAppsDao.delete(packageName, userId) }
@@ -99,20 +123,21 @@ class DatabaseRepository(context: Context) {
     fun getAllFreeFormAppsByFlow(): Flow<List<FreeFormAppsEntity>?> =
         freeFormAppsDao.getAllByFlow()
 
-    /** 同步读取已选项（`packageName|userId`），必须在后台线程调用。 */
-    fun getAllFreeFormKeys(): List<String> =
-        getAllFreeFormKeysOrNull().orEmpty()
-
     /**
-     * 同 [getAllFreeFormKeys]，但把「读取失败」与「确实为空」区分开。
-     *
-     * Provider 需要这个区分：失败必须回 denied，否则 Launcher 侧会把一次
-     * 数据库异常当成「用户没配收藏」，轮盘静默失效且无从排查。
+     * 同步读取已选项（`packageName|userId`），必须在后台线程调用。
+     * 把「读取失败」与「确实为空」区分开：失败返回 null，不再用 orEmpty()
+     * 伪装成空名单——否则 UI 会误以为用户没配置，进而全选覆盖原配置；
+     * Provider 侧同理，失败必须回 denied。
      */
     fun getAllFreeFormKeysOrNull(): List<String>? =
-        runCatching { freeFormAppsDao.getAllWithUser() }
-            .getOrNull()
-            ?.map { "${it.packageName}|${it.userId}" }
+        try {
+            freeFormAppsDao.getAllWithUser().map { "${it.packageName}|${it.userId}" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "getAllFreeFormKeys failed", e)
+            null
+        }
 
     // ========== 通知接管应用列表 ==========
 
@@ -151,6 +176,8 @@ class DatabaseRepository(context: Context) {
     fun getAllNotificationPackageNames(): List<String>? =
         try {
             notificationSyncDao.getAllPackageNames()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getAllNotificationPackageNames failed", e)
             null
@@ -160,6 +187,8 @@ class DatabaseRepository(context: Context) {
     fun getAllNotificationEntries(): List<NotificationAppsEntity>? =
         try {
             notificationSyncDao.getAllWithoutLiveData()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getAllNotificationEntries failed", e)
             null
@@ -171,22 +200,25 @@ class DatabaseRepository(context: Context) {
      * 之前这里先查包名再统一拼 `|0`，会把工作资料（userId=10 等）的勾选错误
      * 归到主用户，也让 UI 的勾选键与数据库主键对不上。
      */
-    fun getAllNotificationKeys(): List<String> =
-        getAllNotificationEntries()
-            .orEmpty()
-            .map { "${it.packageName}|${it.userId}" }
+    /** 同上，但读取失败返回 null（与确实为空区分），供 UI 加载路径传播失败状态。 */
+    fun getAllNotificationKeysOrNull(): List<String>? =
+        getAllNotificationEntries()?.map { "${it.packageName}|${it.userId}" }
 
     // ========== 黑名单 ==========
 
+    // 版本号推进放在 runWrite 块内：跟随写锁串行、在 IO 线程执行，
+    // 且只在 DAO 成功后推进；推进本身失败只记日志，不把已落库的写报成失败。
     suspend fun insertBlacklist(packageName: String, userId: Int) =
         runWrite("insertBlacklist") {
             freeformBlacklistDao.insert(packageName, userId)
-        }.also { if (it.isSuccess) bumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION) }
+            safeBumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION)
+        }
 
     suspend fun deleteBlacklist(packageName: String, userId: Int) =
         runWrite("deleteBlacklist") {
             freeformBlacklistDao.delete(packageName, userId)
-        }.also { if (it.isSuccess) bumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION) }
+            safeBumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION)
+        }
 
     /** 整体替换黑名单（事务内先清空再写入）。 */
     suspend fun replaceBlacklist(list: List<FreeformBlacklistEntity>) =
@@ -195,12 +227,14 @@ class DatabaseRepository(context: Context) {
                 freeformBlacklistDao.deleteAll()
                 freeformBlacklistDao.insertLists(list)
             }
-        }.also { if (it.isSuccess) bumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION) }
+            safeBumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION)
+        }
 
     suspend fun deleteAllBlacklist() =
         runWrite("deleteAllBlacklist") {
             freeformBlacklistDao.deleteAll()
-        }.also { if (it.isSuccess) bumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION) }
+            safeBumpVersion(BlacklistProvider.KEY_BLACKLIST_VERSION)
+        }
 
     fun getAllBlacklist(): LiveData<List<FreeformBlacklistEntity>?> =
         freeformBlacklistDao.getAll()
@@ -212,6 +246,8 @@ class DatabaseRepository(context: Context) {
     fun getAllBlacklistKeys(): List<String>? =
         try {
             freeformBlacklistDao.getAllWithUser().map { "${it.packageName}|${it.userId}" }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getAllBlacklistKeys failed", e)
             null
@@ -229,6 +265,8 @@ class DatabaseRepository(context: Context) {
     fun isBlacklisted(packageName: String, userId: Int): Boolean? =
         try {
             freeformBlacklistDao.count(packageName, userId) > 0
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "isBlacklisted failed: pkg=$packageName userId=$userId", e)
             null
@@ -264,19 +302,45 @@ class DatabaseRepository(context: Context) {
             NotificationSettingsProvider.KEY_APP_LIST_VERSION -> NotificationSettingsProvider.AUTHORITY
             else -> return
         }
-        runCatching {
+        try {
             app.contentResolver.notifyChange(android.net.Uri.parse("content://$authority"), null)
-        }.onFailure { Log.w(TAG, "List invalidation notification failed", it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "List invalidation notification failed", e)
+        }
     }
 
+    /** 推进版本号的容错版：失败只记日志（名单已落库，缓存靠 TTL 也能最终失效）。 */
+    fun safeBumpVersion(key: String) {
+        try {
+            bumpVersion(key)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "bumpVersion failed: $key", e)
+        }
+    }
+
+    /**
+     * 所有写操作经全局串行锁（跨 Repository 实例）依次落库：
+     * 快速勾选/取消、全选、排序保存即使来自不同 ViewModel 也不会在
+     * IO 并行池里乱序执行，最终状态与操作顺序一致。
+     * [CancellationException] 必须重新抛出，不能吞成 WriteReport，
+     * 否则结构化并发被破坏、取消后还会继续推进版本号等副作用。
+     */
     private suspend fun runWrite(tag: String, block: suspend () -> Unit): WriteReport {
         return withContext(Dispatchers.IO) {
-            try {
-                block()
-                WriteReport()
-            } catch (e: Exception) {
-                Log.e(TAG, "$tag failed", e)
-                WriteReport(e)
+            WRITE_MUTEX.withLock {
+                try {
+                    block()
+                    WriteReport()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "$tag failed", e)
+                    WriteReport(e)
+                }
             }
         }
     }
@@ -284,5 +348,14 @@ class DatabaseRepository(context: Context) {
     companion object {
         private const val TAG = "DatabaseRepository"
         private val VERSION_LOCK = Any()
+        private val WRITE_MUTEX = Mutex()
     }
 }
+
+/**
+ * 新增收藏的排序号：现有最大值 + 1（追加末尾），空名单从 0 开始。
+ * 现有值全为负数（排序事务中途的 park 状态不应持久存在）时钳到 0，
+ * 保证新序号不与任何已有项并列、且不为负。
+ */
+internal fun nextSortNum(existing: Collection<Int>): Int =
+    maxOf(0, (existing.maxOrNull() ?: -1) + 1)
