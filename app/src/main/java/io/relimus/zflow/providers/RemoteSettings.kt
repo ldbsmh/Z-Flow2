@@ -142,7 +142,7 @@ object RemoteSettings {
 
     /**
      * 读取“通知小窗”总开关（notify_freeform）。
-     * 关掉时通知上不显示小窗按钮。
+     * 关掉时点击通知走原生全屏打开，不改道小窗。
      */
     fun isNotificationFreeformEnabled(context: Context): Boolean {
         val now = android.os.SystemClock.uptimeMillis()

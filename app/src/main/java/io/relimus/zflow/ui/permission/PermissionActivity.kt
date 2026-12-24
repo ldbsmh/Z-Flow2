@@ -15,8 +15,8 @@ import com.google.android.material.snackbar.Snackbar
 import io.relimus.zflow.R
 import io.relimus.zflow.app.ZFlow
 import io.relimus.zflow.databinding.ActivityPermissionBinding
-import io.relimus.zflow.xposed.hook.utils.HookTest
 import io.relimus.zflow.ui.splash.SplashActivity
+import io.relimus.zflow.utils.ModuleStatus
 import io.relimus.zflow.utils.PermissionGate
 import io.relimus.zflow.utils.PermissionUtils
 import io.relimus.zflow.service.KeepAliveService
@@ -50,7 +50,14 @@ class PermissionActivity : AppCompatActivity(), View.OnClickListener {
         checkPermission()
 
         binding.fab.setOnClickListener {
-            if (checkPermission()) {
+            if (ModuleStatus.lastState == ModuleStatus.State.CHECKING) {
+                // 引擎探活还没回来时不要误报「缺权限」，等结果或再点一次。
+                checkPermission()
+                Snackbar
+                    .make(binding.root, getString(R.string.module_status_checking), Snackbar.LENGTH_SHORT)
+                    .setAnchorView(binding.fab)
+                    .show()
+            } else if (checkPermission()) {
                 startActivity(Intent(this, SplashActivity::class.java))
                 finish()
             } else {
@@ -68,6 +75,12 @@ class PermissionActivity : AppCompatActivity(), View.OnClickListener {
                     .show()
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从 LSPosed / 系统设置回来后复查全部状态，含引擎探活。
+        checkPermission()
     }
 
     /** 当前服务类型是否依赖无障碍：无障碍保活模式必需，前台服务模式不需要。 */
@@ -141,15 +154,48 @@ class PermissionActivity : AppCompatActivity(), View.OnClickListener {
         return enabled
     }
     
+    /**
+     * 多信号判定（引擎探活为主、自注入为辅，见 ModuleStatus）。
+     * 同步返回当前已知结果供放行判定；探活回来后异步刷新卡片，
+     * 之后再点 fab 时 lastState 已是最终结果。
+     */
     private fun checkXposedPermission(): Boolean {
-        val isActive = HookTest.checkXposed()
-        if (isActive) {
-            binding.content.xposedInfoBg.setBackgroundColor(getColor(R.color.success_color))
-            binding.content.imageViewXposedService.setImageDrawable(AppCompatResources.getDrawable(this, R.drawable.ic_done))
-            binding.content.textViewServiceXposedInfo.text = getString(R.string.xposed_start)
+        ModuleStatus.check(this) { state -> renderModuleStatus(state) }
+        return ModuleStatus.isModuleActive(ModuleStatus.lastState)
+    }
+
+    private fun renderModuleStatus(state: ModuleStatus.State) {
+        if (isDestroyed) return
+        val (colorRes, iconRes, textRes) = when (state) {
+            ModuleStatus.State.ENGINE_CONNECTED -> Triple(
+                R.color.success_color, R.drawable.ic_done,
+                R.string.module_status_engine_connected,
+            )
+            ModuleStatus.State.ENGINE_NOT_READY -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.module_status_engine_not_ready,
+            )
+            ModuleStatus.State.XPOSED_ACTIVE -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.module_status_xposed_active_engine_offline,
+            )
+            ModuleStatus.State.CHECKING -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.module_status_checking,
+            )
+            ModuleStatus.State.INACTIVE -> Triple(
+                R.color.warn_color, R.drawable.ic_error_white,
+                R.string.xposed_no_start,
+            )
+        }
+        binding.content.xposedInfoBg.setBackgroundColor(getColor(colorRes))
+        binding.content.imageViewXposedService.setImageDrawable(
+            AppCompatResources.getDrawable(this, iconRes)
+        )
+        binding.content.textViewServiceXposedInfo.text = getString(textRes)
+        if (state == ModuleStatus.State.ENGINE_CONNECTED) {
             binding.content.textViewServiceXposedInfo.requestFocus()
         }
-        return isActive
     }
 
     override fun onClick(v: View) {

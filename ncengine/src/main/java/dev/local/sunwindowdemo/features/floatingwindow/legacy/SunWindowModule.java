@@ -71,6 +71,24 @@ public final class SunWindowModule extends XposedModule {
                 if(engine.hideRecent(chain.getArg(0)))return false;
                 return chain.proceed();
             }));
+            // 小窗几何（逻辑画布 + mini scale/crop，贴边时在屏幕外）下捕获的快照
+            // 会让恢复全屏后的多任务卡片只显示上半部分；会话存续期间（含后台
+            // 关闭 restoring，moveTaskToBack 先于 bounds 恢复触发捕获）抑制捕获，
+            // 保留进入小窗前的全屏快照。createSnapshot 是可选的即时捕获入口
+            // （Launcher 请求无缓存快照时可能直达），缺失不影响 recordSnapshot 守卫。
+            try{
+                handles.add(hook(a.recordSnapshot).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    if(engine.suppressSnapshotCapture(chain.getArg(0)))return null;
+                    return chain.proceed();
+                }));
+                if(a.createSnapshot!=null)handles.add(hook(a.createSnapshot).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    if(engine.suppressSnapshotCapture(chain.getArg(0)))return null;
+                    return chain.proceed();
+                }));
+                note("SNAPSHOT_CAPTURE_GUARD_READY create="+(a.createSnapshot!=null));
+            }catch(Exception|LinkageError error){
+                note("SNAPSHOT_CAPTURE_GUARD_UNAVAILABLE "+FrameworkAccess.reason(error));
+            }
             handles.add(hook(a.systemBars).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 if((Boolean)chain.getArg(3)&&engine.preserveImmersive(chain.getThisObject(),chain.getArg(0))){
                     return chain.proceed(new Object[]{chain.getArg(0),chain.getArg(1),chain.getArg(2),false});

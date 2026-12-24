@@ -74,7 +74,7 @@ class ArchitectureTest(unittest.TestCase):
         self.mutate(arch.META + "scope.list", lambda s: s + "\nother.package\n", "pinned entries changed")
 
     def test_notification_dsl_unhook_registration_is_enforced(self):
-        self.mutate("app/src/main/java/io/relimus/zflow/xposed/hook/HookNotificationAction.kt", lambda s: s.replace("?.forEach(HookRegistry::register)", "", 1), "all four DSL")
+        self.mutate("app/src/main/java/io/relimus/zflow/xposed/hook/HookNotificationAction.kt", lambda s: s.replace("HookRegistry.beginInstallation()", "HookRegistry.beginInstallation().also { }", 1).replace("scope.hookMethod", "scope.hookMethodX", 1), "HookRegistry scopes")
 
     def test_session_writer_is_enforced(self):
         self.mutate("ncengine/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowEngine.java", lambda s: s.replace("synchronized void advance", "void advance"), "synchronized advance")

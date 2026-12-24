@@ -129,7 +129,7 @@ class SettingFragment : PreferenceFragmentCompat(), Preference.OnPreferenceClick
         val typeStr = if (serviceType == KeepAliveService.SERVICE_TYPE) "无障碍" else "前台服务"
         val notify = sp.getBoolean("notify_freeform", true)
         findPreference<Preference>(KEY_KEEPALIVE)?.summary =
-            "保活：$typeStr | 通知按钮：${if (notify) "开" else "关"}"
+            "保活：$typeStr | 通知小窗：${if (notify) "开" else "关"}"
     }
 
     private fun updateAdvancedSummary() {

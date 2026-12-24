@@ -155,7 +155,10 @@ class StorageAuditRegressionTest(unittest.TestCase):
         for package in ['com.android.launcher3', 'com.google.android.apps.nexuslauncher']:
             self.assertIn('packageName == "' + package + '"', source)
         self.assertIn('HookMyself.init()', source)
-        self.assertIn('return false;', (BASE / 'xposed/hook/utils/HookTest.java').read_text())
+        hook_test = (BASE / 'xposed/hook/utils/HookTest.java').read_text()
+        # 自注入标记必须是 volatile 非 final 字段，防 R8 常量折叠（主页状态辅信号）
+        self.assertIn('public static volatile boolean moduleLoaded;', hook_test)
+        self.assertIn('return moduleLoaded;', hook_test)
 
     def test_receiver_single_dispatch_and_no_dynamic_registrations(self):
         manifest = (ROOT / 'app/src/main/AndroidManifest.xml').read_text()
