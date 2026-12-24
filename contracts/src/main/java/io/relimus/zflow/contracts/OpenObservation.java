@@ -3,14 +3,17 @@ package io.relimus.zflow.contracts;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** Thread-safe result observation, shared by Android adapters and fake backend tests. */
 public final class OpenObservation implements OpenHandle {
+    private static final Logger LOG=Logger.getLogger(OpenObservation.class.getName());
     private volatile OpenResult submission=OpenResult.UNKNOWN,result;
     private final List<Consumer<OpenResult>> observers=new ArrayList<>();
     private Runnable onDone=()->{};
     public OpenObservation() {}
-    public OpenObservation(Runnable onDone){this.onDone=onDone;}
+    public OpenObservation(Runnable onDone){this.onDone=onDone==null?()->{}:onDone;}
     public void submitted(OpenResult value){submission=value;}
     public boolean complete(OpenResult value){
         java.util.Objects.requireNonNull(value,"result");
@@ -20,7 +23,11 @@ public final class OpenObservation implements OpenHandle {
             if(result!=null)return false;
             result=value;callbacks=new ArrayList<>(observers);observers.clear();cleanup=onDone;onDone=()->{};
         }
-        try{cleanup.run();}finally{for(Consumer<OpenResult> observer:callbacks)notify(observer,value);}
+        // Cleanup failure must not escape complete()/close() (e.g. strand the
+        // remaining handles in Engine.close) nor skip observer notification.
+        try{cleanup.run();}
+        catch(RuntimeException e){LOG.log(Level.WARNING,"OpenObservation cleanup failed",e);}
+        for(Consumer<OpenResult> observer:callbacks)notify(observer,value);
         return true;
     }
     public static OpenObservation finished(OpenResult result){

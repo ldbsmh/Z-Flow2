@@ -7,7 +7,6 @@ refine = "4.4.0"
 
 # AndroidX Core
 core-ktx = "1.17.0"
-appcompat = "1.7.1"
 lifecycle = "2.10.0"
 
 # Xposed
@@ -48,7 +47,8 @@ espresso = "3.7.0"
 [libraries]
 # Core
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
-androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
+# 无 androidx-appcompat 条目：上游 appcompat 被 app 全局排除，
+# androidx.appcompat.* 类由下面的 rikkax-appcompat fork 提供
 kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
 androidx-lifecycle-viewmodel-ktx = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "lifecycle" }
 
