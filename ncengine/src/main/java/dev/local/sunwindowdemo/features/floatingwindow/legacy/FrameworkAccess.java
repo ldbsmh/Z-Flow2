@@ -104,11 +104,6 @@ final class FrameworkAccess {
         method(task,"setFocusable",boolean.class);method(task,"isFocusable");
         method(activity,"moveFocusableActivityToTop",String.class);
         method(dc,"setFocusedApp",activity);method(wms,"updateFocusedWindowLocked",int.class,boolean.class);
-        // 上游 yieldMiniFocus 的原生焦点选取校验：签名不符则后端不安装，
-        // 不在运行时才发现 mini 焦点让不出去。
-        Method taskArea=method(wc,"getTaskDisplayArea"),nextFocus=method(tda,"getNextFocusableRootTask",task,boolean.class);
-        if(taskArea.getReturnType()!=tda||nextFocus.getReturnType()!=task||Modifier.isStatic(taskArea.getModifiers())||Modifier.isStatic(nextFocus.getModifiers()))
-            throw new NoSuchMethodException("native task-area focus selection");
         Class<?> fragment=Class.forName("com.android.server.wm.TaskFragment",false,loader);
         method(fragment,"canBeResumed",activity);method(fragment,"getVisibility",activity);
         method(fragment,"shouldSleepOrShutDownActivities");method(fragment,"getTask");
@@ -140,8 +135,6 @@ final class FrameworkAccess {
         field(method(sizeCompat,"getAppCompatDisplayInsets").getReturnType(),"mIsFloating");
         Class<?> winConfig = Class.forName("android.app.WindowConfiguration", false, loader);
         method(winConfig, "setAlwaysOnTop", int.class); method(winConfig, "getWindowingMode"); method(winConfig, "getBounds");
-        // coverConfigurationMatches 全量校验依赖的原生配置读取。
-        method(winConfig, "getRotation"); method(winConfig, "getAppBounds");
         field(winConfig, "mAlwaysOnTop"); field(Configuration.class, "windowConfiguration");
         method(SurfaceControl.Transaction.class, "setScale", SurfaceControl.class, float.class, float.class);
         method(SurfaceControl.Transaction.class, "setPosition", SurfaceControl.class, float.class, float.class);
