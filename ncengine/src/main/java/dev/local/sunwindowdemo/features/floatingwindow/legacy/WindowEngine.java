@@ -1543,7 +1543,7 @@ final class WindowEngine {
     private void hideMini(Session s,Geometry.Placement start,int side,float y,Rect safe,float margin)throws Exception{
         s.miniPlacement=WindowControl.hiddenMini(start,side,y,controlSafe(safe,margin));
         s.edgeHidden=true;s.edgeSide=side;
-        // 贴边隐藏后窗口本体不可见，多任务卡片恢复显示。
+        // 贴边后仍隐藏多任务卡片（会话存活），刷新列表保持一致。
         notifyRecents();
         animate(s,start,Geometry.offscreen(s.miniPlacement,side,0,s.displayW,margin),false,0,0);
         log.accept("MINI_EDGE_HIDE task="+s.taskId+" side="+side);
@@ -1552,7 +1552,7 @@ final class WindowEngine {
         Geometry.Placement end=s.miniPlacement;
         if(end==null)return;
         s.advance(WindowSessionState.Event.REVISE);s.edgeHidden=false;
-        // 从贴边恢复可见，卡片重新隐藏。
+        // 从贴边恢复可见，卡片保持隐藏，刷新列表保持一致。
         notifyRecents();
         animate(s,s.placement,end,false,0,0);
         log.accept("MINI_EDGE_RESTORE task="+s.taskId+" side="+s.edgeSide);
@@ -2191,8 +2191,8 @@ final class WindowEngine {
     }
     /**
      * 「小窗任务不进最近任务」判定（recentVisible Hook 调用，WM 锁路径）。
-     * 可见性驱动：仅当任务有存活会话且窗口当前可见（占可见槽位、非贴边
-     * 隐藏、非 closing/restoring、非停放）时隐藏卡片；贴边、滑底关闭、
+     * 会话存活驱动：任务有存活会话且占可见槽位（非 closing/restoring、
+     * 非停放）时隐藏卡片，窗口可见与贴边隐藏都隐藏；滑底关闭、
      * 会话结束即恢复显示，各转换点负责 notifyRecents 刷新列表。
      * 不再靠 history 条目隐藏到下一次前台全屏——history 只留给快照刷新轮询。
      * 这里不取 lock、不做反射：sessions/pinned 是不可变快照列表，

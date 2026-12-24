@@ -1,6 +1,6 @@
 package dev.local.sunwindowdemo;
 
-/** 「小窗任务不进最近任务」的纯决策：可见性驱动，不碰原生对象。 */
+/** 「小窗任务不进最近任务」的纯决策：会话存活驱动，不碰原生对象。 */
 public final class RecentsPolicy {
     private RecentsPolicy() {}
 
@@ -19,14 +19,16 @@ public final class RecentsPolicy {
             boolean edgeHidden, boolean restoring, boolean closing, boolean parked) {}
 
     /**
-     * 仅当开关打开、任务有存活会话且窗口当前可见时才隐藏多任务卡片。
+     * 开关打开、任务有存活会话且占着可见槽位时隐藏多任务卡片——
+     * 窗口可见和贴边隐藏都隐藏（贴边后应用仍以小窗形态存活，
+     * 不应在多任务里出现）。
      *
-     * <p>贴边隐藏、关闭（滑底消失）、恢复中、停放或会话结束时窗口不可见，
+     * <p>关闭（滑底消失）、恢复中、停放或会话结束时窗口真正消失，
      * 卡片必须立刻回到多任务里——不再像旧实现那样靠历史条目一直隐藏到
      * 任务下一次前台全屏。开关关则永不隐藏。
      */
     public static boolean hide(Facts f) {
         return f.enabled && f.sessionPresent && f.presented
-                && !f.edgeHidden && !f.restoring && !f.closing && !f.parked;
+                && !f.restoring && !f.closing && !f.parked;
     }
 }
