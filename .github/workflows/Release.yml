@@ -16,6 +16,9 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build Release APK (JDK 21)
@@ -60,16 +63,18 @@ jobs:
         run: chmod +x gradlew
 
       # 从 Secret 解码签名密钥（keystore 不入库，只存在 GitHub Secrets）
+      # PR 构建不接触签名密钥：同仓库分支的 PR 代码未合并，不能让它读到 keystore。
       - name: Decode signing keystore
+        if: github.event_name != 'pull_request'
         id: keystore
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
           set -eu
           if [ -z "${SIGNING_KEYSTORE_BASE64:-}" ]; then
-            echo "::warning::未配置 SIGNING_KEYSTORE_BASE64，跳过签名，产物为未签名 APK。"
+            echo "::error::未配置 SIGNING_KEYSTORE_BASE64，release 构建拒绝产出未签名 APK。"
             echo "available=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            exit 1
           fi
           mkdir -p keystore
           printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 -d > keystore/release.jks
@@ -83,18 +88,26 @@ jobs:
       # 通过 -P 注入版本号；签名信息通过环境变量传入（不落盘、不进日志）
       - name: Build Release APK
         env:
-          SIGNING_STORE_FILE: keystore/release.jks
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_STORE_FILE: ${{ github.event_name != 'pull_request' && 'keystore/release.jks' || '' }}
+          SIGNING_STORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.SIGNING_STORE_PASSWORD || '' }}
+          SIGNING_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.SIGNING_KEY_PASSWORD || '' }}
+          SIGNING_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.SIGNING_KEY_ALIAS || '' }}
         run: |
-          if [ "${{ steps.keystore.outputs.available }}" != "true" ] \
-            || [ -z "${SIGNING_STORE_PASSWORD:-}" ] || [ -z "${SIGNING_KEY_PASSWORD:-}" ]; then
-            echo "::warning::签名信息不完整，产物为未签名 APK。"
+          if [ "${{ github.event_name }}" != "pull_request" ] && { [ "${{ steps.keystore.outputs.available }}" != "true" ] \
+            || [ -z "${SIGNING_STORE_PASSWORD:-}" ] || [ -z "${SIGNING_KEY_PASSWORD:-}" ]; }; then
+            echo "::error::签名信息不完整，拒绝产出未签名 APK。"
+            exit 1
           fi
-          ./gradlew assembleRelease --stacktrace -x lintVitalRelease \
-            -PzflowVersionCode=${{ steps.ver.outputs.build_number }} \
-            -PzflowVersionName=${{ steps.ver.outputs.version_name }}
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            ./gradlew assembleRelease --stacktrace \
+              -PzflowVersionCode=${{ steps.ver.outputs.build_number }} \
+              -PzflowVersionName=${{ steps.ver.outputs.version_name }}
+          else
+            ./gradlew assembleRelease --stacktrace \
+              -Pzflow.requireSigning=true \
+              -PzflowVersionCode=${{ steps.ver.outputs.build_number }} \
+              -PzflowVersionName=${{ steps.ver.outputs.version_name }}
+          fi
 
       # 构建后立即清理解码出的密钥，避免留在 runner 工作区
       - name: Cleanup keystore
