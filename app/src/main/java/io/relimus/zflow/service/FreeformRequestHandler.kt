@@ -102,7 +102,8 @@ object FreeformRequestHandler {
          */
         val key = RequestGate.key(pkg, userId)
         val now = android.os.SystemClock.elapsedRealtime()
-        if (!requestGate.acquire(key, now, duplicateWindowMs)) {
+        val generation = requestGate.acquireToken(key, now, duplicateWindowMs)
+        if (generation < 0) {
             XLog.w("$TAG [source=$source] duplicate request ignored $key")
             return false
         }
@@ -135,17 +136,17 @@ object FreeformRequestHandler {
                 } catch (t: Throwable) {
                     XLog.e("$TAG [source=$source] worker failed", t)
                 } finally {
-                    requestGate.complete(key)
+                    requestGate.complete(key, generation)
                     onComplete?.invoke()
                 }
             }
             true
         } catch (e: java.util.concurrent.RejectedExecutionException) {
-            requestGate.complete(key, retryable = true)
+            requestGate.complete(key, generation, retryable = true)
             XLog.w("$TAG [source=$source] queue full (${executor.queue.size}), drop $key")
             false
         } catch (t: Throwable) {
-            requestGate.complete(key, retryable = true)
+            requestGate.complete(key, generation, retryable = true)
             XLog.e("$TAG [source=$source] enqueue failed", t)
             false
         }

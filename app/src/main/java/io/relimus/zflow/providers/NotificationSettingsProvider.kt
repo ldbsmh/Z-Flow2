@@ -85,6 +85,7 @@ class NotificationSettingsProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (!ProviderAccess.allowRate()) return ProviderAccess.denied("rate limited")
         return when (method) {
             METHOD_GET_ENABLED_APPS -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
@@ -103,6 +104,9 @@ class NotificationSettingsProvider : ContentProvider() {
 
             METHOD_IS_FREEFORM_ENABLED -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
+                if (!ProviderAccess.allowTrustedReader(ctx)) {
+                    return ProviderAccess.denied("read not allowed")
+                }
                 val enabled = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getBoolean(KEY_NOTIFY_FREEFORM, true)
 
@@ -111,6 +115,9 @@ class NotificationSettingsProvider : ContentProvider() {
 
             METHOD_GET_MAX_FREEFORM -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
+                if (!ProviderAccess.allowTrustedReader(ctx)) {
+                    return ProviderAccess.denied("read not allowed")
+                }
                 val max = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getInt(KEY_MAX_FREEFORM, DEFAULT_MAX_FREEFORM)
                     .coerceIn(1, MAX_FREEFORM_UPPER_BOUND)
@@ -125,6 +132,9 @@ class NotificationSettingsProvider : ContentProvider() {
                     return ProviderAccess.denied("flag not allowed")
                 }
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
+                if (!ProviderAccess.allowTrustedReader(ctx)) {
+                    return ProviderAccess.denied("read not allowed")
+                }
                 val fallback = FEATURE_FLAG_DEFAULTS[key] ?: false
                 val enabled = ctx.getSharedPreferences(ZFlow.APP_SETTINGS_NAME, Context.MODE_PRIVATE)
                     .getBoolean(key, fallback)
@@ -134,6 +144,9 @@ class NotificationSettingsProvider : ContentProvider() {
 
             METHOD_GET_RADIAL_TRIGGER -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
+                if (!ProviderAccess.allowTrustedReader(ctx)) {
+                    return ProviderAccess.denied("read not allowed")
+                }
                 val config = RadialTriggerSettings.read(ctx)
                 Bundle().apply {
                     putInt(EXTRA_TRIGGER_X, config.centerXPercent)
@@ -146,6 +159,9 @@ class NotificationSettingsProvider : ContentProvider() {
 
             METHOD_GET_APP_LIST_VERSION -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
+                if (!ProviderAccess.allowTrustedReader(ctx)) {
+                    return ProviderAccess.denied("read not allowed")
+                }
                 val version = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getLong(KEY_APP_LIST_VERSION, 0L)
                 Bundle().apply { putLong(EXTRA_VERSION, version) }

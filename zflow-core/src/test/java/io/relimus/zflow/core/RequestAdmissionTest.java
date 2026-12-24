@@ -59,4 +59,28 @@ public class RequestAdmissionTest {
         gate.acquire("c", 3, 10); gate.complete("c", false);
         assertTrue("最早的键被挤出后可以立刻重提", gate.acquire("a", 4, 10));
     }
+
+    @Test
+    public void staleCompletionDoesNotClearNewerRequest() {
+        RequestAdmission gate = new RequestAdmission(16);
+        long first = gate.acquireToken("k", 1000, 100);
+        assertTrue(first > 0);
+        gate.complete("k", first, false);
+        long second = gate.acquireToken("k", 2000, 100);
+        assertTrue(second > first);
+        gate.complete("k", first, false);
+        assertEquals("旧 token 的迟到完成不能清掉新请求", 1, gate.inFlightCount());
+        gate.complete("k", second, false);
+        assertEquals(0, gate.inFlightCount());
+    }
+
+    @Test
+    public void inFlightIsCapped() {
+        RequestAdmission gate = new RequestAdmission(256);
+        for (int i = 0; i < RequestAdmission.MAX_IN_FLIGHT; i++) {
+            assertTrue(gate.acquireToken("k" + i, 1000, 100) > 0);
+        }
+        assertEquals(-1, gate.acquireToken("overflow", 1000, 100));
+    }
+
 }

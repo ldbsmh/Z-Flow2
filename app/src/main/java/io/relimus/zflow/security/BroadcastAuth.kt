@@ -80,14 +80,14 @@ object BroadcastAuth {
         if (!isAuthorized(context, callingUid)) throw SecurityException("Caller is not a trusted hook host")
         return Bundle().apply {
             putInt(UID, callingUid)
-            putString(TOKEN, CapabilityPolicy.token(secret(context), callingUid))
+            putString(TOKEN, CapabilityPolicy.windowToken(secret(context), callingUid, System.currentTimeMillis()))
         }
     }
 
     fun verify(context: Context, intent: Intent): Boolean {
         val uid = intent.getIntExtra(UID, -1)
         if (!isAuthorized(context, uid)) return false
-        return CapabilityPolicy.matches(CapabilityPolicy.token(secret(context), uid), intent.getStringExtra(TOKEN))
+        return CapabilityPolicy.matchesWindow(secret(context), uid, intent.getStringExtra(TOKEN), System.currentTimeMillis())
     }
 
     /**
@@ -104,10 +104,14 @@ object BroadcastAuth {
         cachedSecret?.let { return it }
         val file = AtomicFile(File(context.noBackupFilesDir, "broadcast-auth-v1.key"))
         if (file.baseFile.exists()) {
-            return file.openRead().use { it.readBytes() }.also {
-                check(it.size == 32)
-                cachedSecret = it
+            val existing = runCatching { file.openRead().use { it.readBytes() } }.getOrNull()
+            if (existing != null && existing.size == 32) {
+                cachedSecret = existing
+                return existing
             }
+            // 密钥文件损坏（长度不对/读失败）时轮换新密钥，而不是永久拒绝
+            // 所有请求。旧 token 随之失效，调用方重新领取即可。
+            android.util.Log.w("BroadcastAuth", "secret file corrupt, rotating")
         }
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val output = file.startWrite()

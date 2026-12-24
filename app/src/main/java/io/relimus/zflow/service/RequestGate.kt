@@ -9,7 +9,14 @@ internal class RequestGate(maxRecent: Int = 256) {
 
     fun acquire(key: String, now: Long, windowMs: Long): Boolean = admission.acquire(key, now, windowMs)
 
+    /** 带所有权 token 的准入，成功返回 generation，拒绝返回 -1。 */
+    fun acquireToken(key: String, now: Long, windowMs: Long): Long =
+        admission.acquireToken(key, now, windowMs)
+
     fun complete(key: String, retryable: Boolean = false) = admission.complete(key, retryable)
+
+    fun complete(key: String, generation: Long, retryable: Boolean = false) =
+        admission.complete(key, generation, retryable)
 
     companion object {
         // Window manager coalesces by package and user, not by Activity or task ID.

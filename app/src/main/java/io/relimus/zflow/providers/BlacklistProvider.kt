@@ -35,12 +35,16 @@ class BlacklistProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (!ProviderAccess.allowRate()) return ProviderAccess.denied("rate limited")
         return when (method) {
             METHOD_IS_BLACKLISTED -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
                 val packageName = extras?.getString(EXTRA_PACKAGE_NAME).orEmpty()
                 val userId = extras?.getInt(EXTRA_USER_ID, 0) ?: 0
 
+                if (!ProviderAccess.allowSingleQuery(ctx, packageName, userId)) {
+                    return ProviderAccess.denied("single query not allowed")
+                }
                 if (!isValidPackageName(packageName)) {
                     // 非法包名直接按“不在黑名单”处理，避免把脏数据带进数据库查询
                     return Bundle().apply { putBoolean(EXTRA_RESULT, false) }
@@ -61,6 +65,9 @@ class BlacklistProvider : ContentProvider() {
 
             METHOD_GET_VERSION -> {
                 val ctx = context ?: return ProviderAccess.denied("context unavailable")
+                if (!ProviderAccess.allowTrustedReader(ctx)) {
+                    return ProviderAccess.denied("read not allowed")
+                }
                 val version = ctx.getSharedPreferences("app_settings", android.content.Context.MODE_PRIVATE)
                     .getLong(KEY_BLACKLIST_VERSION, 0L)
                 Bundle().apply {
