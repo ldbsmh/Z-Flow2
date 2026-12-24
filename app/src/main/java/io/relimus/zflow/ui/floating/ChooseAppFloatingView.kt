@@ -82,6 +82,14 @@ class ChooseAppFloatingView(
     private var allFreeFormApps: ArrayList<FreeFormAppsEntity>? = null
 
     private var floatingView: View? = null
+
+    /** 显示代次：remove/release 时递增，异步加载回来先核对，避免已关闭的窗口复活。 */
+    @Volatile
+    private var showGeneration = 0
+
+    /** 异步加载进行中标记，floatingView 置位前重复调用也要幂等。 */
+    @Volatile
+    private var showInProgress = false
     private var floatingViewLayoutParams = WindowManager.LayoutParams()
     private var allAppsView: View? = null
 
@@ -102,12 +110,20 @@ class ChooseAppFloatingView(
 
     fun showFloatingView() {
         if (released) return
-        if (floatingView != null) return   // 幂等：重复调用不再叠加窗口
+        if (floatingView != null || showInProgress) return   // 幂等：重复调用不再叠加窗口
         if (scope.coroutineContext[Job]?.isActive != true) scope = newScope()
+        showInProgress = true
+        val generation = ++showGeneration
 
         scope.launch(Dispatchers.IO) {
             allFreeFormApps = chooseAppFloatingViewModel.getAllFreeFormApps().first().cast()
             withContext(Dispatchers.Main) {
+                // 加载期间已被 remove/release/旋转关闭：不要复活窗口。
+                if (released || generation != showGeneration) {
+                    showInProgress = false
+                    return@withContext
+                }
+                showInProgress = false
                 floatingView = LayoutInflater.from(context).inflate(
                     R.layout.view_choose_app_floating,
                     FrameLayout(context),
@@ -174,6 +190,8 @@ class ChooseAppFloatingView(
 
     fun onScreenRotationChanged(newRotation: Int) {
         screenRotation = newRotation
+        showGeneration++
+        showInProgress = false
         try {
             windowManager.removeViewImmediate(floatingView)
             floatingView = null
@@ -249,6 +267,7 @@ class ChooseAppFloatingView(
     }
 
     private fun showAllAppsView() {
+        if (allAppsView != null) return   // 幂等：重复点击不再叠加窗口
         if (Settings.canDrawOverlays(context)) {
             val bounds = windowManager.currentWindowMetrics.bounds
             val realWidth: Int
@@ -382,10 +401,21 @@ class ChooseAppFloatingView(
     }
 
     private fun removeWindow() {
+        showGeneration++
+        showInProgress = false
         val view = floatingView
         floatingView = null
-        allAppsView?.let { allAppsView = null }
+        // allAppsView 是独立窗口，只置空引用会泄漏一个还挂在屏幕上的窗口。
+        val appsView = allAppsView
+        allAppsView = null
 
+        if (appsView != null) {
+            try {
+                windowManager.removeViewImmediate(appsView)
+            } catch (_: Exception) {
+                // 窗口可能已被系统移除，忽略
+            }
+        }
         if (view != null) {
             try {
                 windowManager.removeViewImmediate(view)

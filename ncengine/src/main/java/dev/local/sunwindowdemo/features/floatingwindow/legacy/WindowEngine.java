@@ -2901,7 +2901,7 @@ final class WindowEngine {
         s.forceTranslucent=version>=3&&o.getBoolean("forceTranslucent");s.restoreTranslucent=version>=3;
         if(version<1||version>4||!Wire.allowedPackage(s.pkg)||!Wire.validToken(s.token)
             ||ComponentName.unflattenFromString(s.component)==null
-            ||!s.pkg.equals(ComponentName.unflattenFromString(s.component).getPackageName())||s.userId!=0||s.taskId<0
+            ||!s.pkg.equals(ComponentName.unflattenFromString(s.component).getPackageName())||s.userId<0||s.userId>100000||s.taskId<0
             ||(s.mode!=0&&s.mode!=1)||s.bounds==null||!s.bounds.isEmpty()||s.alwaysOnTop||(s.topState!=0&&s.topState!=2))
             throw new IOException("恢复记录不匹配");
         return s;
@@ -2911,11 +2911,15 @@ final class WindowEngine {
         JSONObject doc=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
         if(doc.getInt("version")!=5)return java.util.List.of(decode(doc));
         JSONArray entries=doc.getJSONArray("sessions");
-        if(entries.length()==0||entries.length()>MAX_RECOVERY_TASKS)throw new IOException("恢复任务数量异常");
+        // 单条坏记录不能毒化整个 journal：跳过无法解码/重复的条目，
+        // 其余会话照常恢复；全部坏掉时返回空，recover() 会删掉 journal 解堵。
+        // 条目数超上限时只取前 MAX 条，而不是整表拒绝。
         java.util.ArrayList<Session> result=new java.util.ArrayList<>();java.util.Set<Integer> ids=new java.util.HashSet<>();
-        for(int n=0;n<entries.length();n++){
-            Session s=decode(entries.getJSONObject(n));
-            if(!ids.add(s.taskId))throw new IOException("恢复任务重复");
+        for(int n=0;n<entries.length()&&result.size()<MAX_RECOVERY_TASKS;n++){
+            Session s;
+            try{s=decode(entries.getJSONObject(n));}
+            catch(Exception e){log.accept("JOURNAL_ENTRY_SKIPPED index="+n+" reason="+FrameworkAccess.reason(e));continue;}
+            if(!ids.add(s.taskId)){log.accept("JOURNAL_ENTRY_SKIPPED duplicate task="+s.taskId);continue;}
             result.add(s);
         }
         return java.util.List.copyOf(result);

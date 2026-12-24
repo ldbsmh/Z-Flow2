@@ -27,13 +27,19 @@ val signingKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
 val signingKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
     ?: signingProperties.getProperty("keyAlias")
 
-// keystore 文件存在且密码齐全才启用签名；否则 release 产未签名 APK（仍可正常编译）
+// keystore 文件存在且密码齐全才启用签名；本地无凭据时 release 产未签名 APK（仍可编译），CI 由 requireSigning 拦截
 val signingStoreFileResolved = signingStoreFilePath?.let { rootProject.file(it) }
 val hasSigningCreds = signingStoreFileResolved != null &&
     signingStoreFileResolved.exists() &&
     !signingStorePassword.isNullOrEmpty() &&
     !signingKeyPassword.isNullOrEmpty() &&
     !signingKeyAlias.isNullOrEmpty()
+
+// Release CI 传 -Pzflow.requireSigning=true：签名凭据不全直接失败，
+// 不允许悄悄产出未签名 APK 还让流水线变绿。本地构建不传此参数，行为不变。
+if (providers.gradleProperty("zflow.requireSigning").orNull == "true" && !hasSigningCreds) {
+    throw GradleException("zflow.requireSigning=true 但签名凭据不全（storeFile/storePassword/keyPassword/keyAlias），拒绝产出未签名 release APK")
+}
 
 extensions.configure<ApplicationExtension> {
     namespace = "io.relimus.zflow"

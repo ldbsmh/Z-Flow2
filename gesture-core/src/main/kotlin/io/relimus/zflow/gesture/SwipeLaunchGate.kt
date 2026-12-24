@@ -11,7 +11,7 @@ package io.relimus.zflow.gesture
  *    （一次手势的生命周期远短于窗口，只会合并同一次初始化）；
  * 2. **提交标记消费**：`hintCommittedThisGesture` / `releaseInDropTarget` 先读后立刻清零，
  *    第二次进入 `handleGestureEnd` 读不到 true；
- * 3. **启动时间闸**：与 taskId 无关的窗口内已排过启动就丢弃，并清掉待发回调。
+ * 3. **启动时间闸**：与 taskId 无关的窗口内已排过启动就丢弃重复提交（保留第一次）。
  *
  * 任何一层生效都不会出现两个窗口。这里是纯值规则，Android 侧的 Runnable / Handler 留在 hook 里。
  */
@@ -45,7 +45,8 @@ class SwipeLaunchGate(
     }
 
     /**
-     * 是否允许这次启动。拒绝时调用方要清掉待发回调（避免延迟到窗口外再补一枪）。
+     * 是否允许这次启动。拒绝时调用方只丢弃本次重复提交，
+     * 不能取消已排队的第一次启动。
      */
     fun allowLaunch(now: Long): Boolean {
         if (lastLaunchAt >= 0 && now - lastLaunchAt < launchWindowMs) return false
@@ -53,9 +54,11 @@ class SwipeLaunchGate(
         return true
     }
 
-    /** 手势结束时要清空的状态：与上一次手势有关的一切都归零。 */
+    /**
+     * 手势结束时清空初始化去重。启动时间戳故意保留：重复回调可能在
+     * 手势结束后才到达，清空它会让去重窗口失效、补出第二个窗口。
+     */
     fun reset() {
         lastInitAt.clear()
-        lastLaunchAt = -1L
     }
 }

@@ -57,14 +57,14 @@ class SwipeLaunchGateTest {
     }
 
     @Test
-    fun resetClearsBothWindows() {
+    fun resetKeepsLaunchWindow() {
         val gate = gate()
         val handler = Any()
         assertTrue(gate.allowInit(handler, 1000))
         assertTrue(gate.allowLaunch(1000))
         gate.reset()
         assertTrue("reset 后同一 handler 可以重新初始化", gate.allowInit(handler, 1001))
-        assertTrue("reset 后启动窗口也清空", gate.allowLaunch(1001))
+        assertFalse("reset 后启动窗口仍有效，防手势结束后的重复回调", gate.allowLaunch(1001))
     }
 
     @Test

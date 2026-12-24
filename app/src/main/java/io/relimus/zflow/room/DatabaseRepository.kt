@@ -80,7 +80,7 @@ class DatabaseRepository(context: Context) {
                 freeFormAppsDao.deleteAll()
                 // 用 insertEntities 整体落库：insertLists 只写 (packageName, userId)，
                 // 会把 sortNum 重置，全选一次就丢掉用户的拖拽顺序
-                freeFormAppsDao.insertEntities(list)
+                freeFormAppsDao.insertEntities(list.distinctBy { it.packageName to it.userId })
             }
         }
 

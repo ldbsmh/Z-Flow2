@@ -14,7 +14,8 @@ import io.relimus.zflow.xposed.hook.HookSwipeConstants.MINI_LAUNCH_DELAY_MS
  * 卡片上滑开小窗的启动调度（从 HookSwipeGesture 搬出）。
  *
  * 只做「排一次广播」：去重判定在 gesture-core 的 SwipeLaunchGate 里，这里负责
- * Android 侧的 Handler / Runnable，以及被丢弃时清掉待发回调（避免它延迟到窗口外再补一枪）。
+ * Android 侧的 Handler / Runnable。重复提交只丢弃重复的那一次，绝不能取消
+ * 已排队的第一次启动——那正是合法的那一枪。
  */
 internal class MiniLaunchScheduler(
     private val mainHandler: Handler,
@@ -52,12 +53,11 @@ internal class MiniLaunchScheduler(
          * 于是“消费式读取”也拦不住第二次。
          *
          * 这里用与 taskId 无关的时间窗口做最后一道闸：上一个窗口内已经排过启动，
-         * 本次直接丢弃（并清掉待发的回调，避免它延迟到窗口外再补一枪）。
+         * 本次重复提交直接丢弃。注意不能顺手取消待发回调：待发的是第一次
+         * 合法启动，取消它等于整次上滑无反应。
          */
         val now = SystemClock.uptimeMillis()
         if (!launchGate.allowLaunch(now)) {
-            pendingMiniLaunch?.let { mainHandler.removeCallbacks(it) }
-            pendingMiniLaunch = null
             XLog.w(
                 "[ZFlowSwipe] duplicate mini launch suppressed " +
                     "(${now - lastMiniLaunchAt}ms < ${MINI_LAUNCH_DEBOUNCE_MS}ms) " +

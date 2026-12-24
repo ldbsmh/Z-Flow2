@@ -33,7 +33,11 @@ class ZFlowModule : XposedModule() {
         val packageName = param.packageName
 
         val loader = param.defaultClassLoader
-        ClassLoaderProvider.classLoader = loader
+        // 只在目标包进程里覆盖 ClassLoader，避免任意包加载把 ezxhelper
+        // 的解析器指向无关进程的 loader。
+        if (MainHook.isTargetPackage(packageName)) {
+            ClassLoaderProvider.classLoader = loader
+        }
 
         runCatching { MainHook.dispatch(packageName, loader) }
             .onFailure { Log.e(TAG, "dispatch failed pkg=$packageName", it) }

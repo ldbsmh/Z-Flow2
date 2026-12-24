@@ -53,7 +53,18 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
          * @param packageName 目标进程的包名。
          * @param classLoader 目标进程的 ClassLoader，用来解析 ROM 内部类。
          */
+        /** 是否是 Z-Flow 要 hook 的包。非目标包绝不能触发 reset。 */
+        internal fun isTargetPackage(packageName: String): Boolean =
+            packageName == "io.relimus.zflow" ||
+                packageName == "com.android.systemui" ||
+                packageName == "com.android.launcher3" ||
+                packageName == "com.google.android.apps.nexuslauncher"
+
         fun dispatch(packageName: String, classLoader: ClassLoader?) {
+            // 非目标包直接返回：以前无条件 reset，任意应用进程加载都会
+            // 把已挂好的桌面/SystemUI Hook 全部摘掉且无人重挂。
+            if (!isTargetPackage(packageName)) return
+
             Log.i(TAG, "dispatch pkg=$packageName loader=${classLoader?.javaClass?.simpleName}")
 
             // 热重载：取消所有旧钩子，并标记各 Hook 重新初始化
@@ -71,11 +82,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 else -> {
                     // Match supported package identities, not arbitrary name substrings.
                     // A separate process still has the same packageName.
-                    val isLauncherLike =
-                        packageName == "com.android.launcher3" ||
-                            packageName == "com.google.android.apps.nexuslauncher"
-
-                    if (isLauncherLike) {
+                    if (isTargetPackage(packageName)) {
                         if (classLoader != null) {
                             runCatching { HookLauncher.init(classLoader) }
                                 .onFailure {

@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NotificationAppsEntity::class,
         FreeformBlacklistEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class MyDatabase : RoomDatabase() {
@@ -44,7 +44,8 @@ abstract class MyDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
             }
@@ -157,6 +158,25 @@ abstract class MyDatabase : RoomDatabase() {
                             "SELECT sortNum, sortNum, packageName, userId FROM 'FreeFormAppsEntity_OLD'"
                 )
                 db.execSQL("DROP TABLE 'FreeFormAppsEntity_OLD'")
+            }
+        }
+
+        /**
+         * 8 -> 9：FreeFormAppsEntity 加 (packageName, userId) 唯一索引。
+         * 先删掉历史重复行（每组保留 id 最小的一行），再建索引，
+         * 否则已有重复数据的用户升级时会建索引失败。
+         */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "DELETE FROM 'FreeFormAppsEntity' WHERE id NOT IN (" +
+                            "SELECT MIN(id) FROM 'FreeFormAppsEntity' GROUP BY packageName, userId)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                            "'index_FreeFormAppsEntity_packageName_userId' " +
+                            "ON 'FreeFormAppsEntity' ('packageName', 'userId')"
+                )
             }
         }
     }

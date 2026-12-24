@@ -48,6 +48,10 @@ object HookNotificationAction {
         inited = true
     }
 
+    /** 被我们接管过点击的按钮。通知行复用时必须清理，否则旧监听会打开旧应用。 */
+    private val touchedButtons =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<View, Boolean>())
+
     private var inited = false
     private var hookGeneration = -1L
 
@@ -96,7 +100,8 @@ object HookNotificationAction {
                     val sbn = resolveEntrySbn(entry) ?: return@before
                     val packageName = sbn.packageName
 
-                    if (RemoteSettings.isNotificationEnabled(context, packageName)) {
+                    if (RemoteSettings.isNotificationFreeformEnabled(context) &&
+                        RemoteSettings.isNotificationEnabled(context, packageName)) {
                         launchFreeform(context, sbn)
                         param.result = null
                     }
@@ -123,7 +128,8 @@ object HookNotificationAction {
                     val sbn = resolveEntrySbn(entry) ?: return@before
                     val packageName = sbn.packageName
 
-                    if (RemoteSettings.isNotificationEnabled(context, packageName)) {
+                    if (RemoteSettings.isNotificationFreeformEnabled(context) &&
+                        RemoteSettings.isNotificationEnabled(context, packageName)) {
                         launchFreeform(context, sbn)
                         param.result = null
                     }
@@ -153,13 +159,24 @@ object HookNotificationAction {
                     val rootView = param.args.getOrNull(0) as? View ?: return@after
                     val context = rootView.context ?: return@after
 
-                    // 每次通知视图绑定时都取得当前 SBN，避免复用旧通知的数据。
-                    val sbn = resolveNotificationSbn(param.thisObject) ?: return@after
-                    val packageName = sbn.packageName
-                    if (!RemoteSettings.isNotificationEnabled(context, packageName)) return@after
-
                     // 找到气泡按钮 ImageView（id 与 applyBubbleAction smali 一致）。
                     val imageView = rootView.findViewById(0x1020280) as? ImageView ?: return@after
+
+                    // 每次通知视图绑定时都取得当前 SBN，避免复用旧通知的数据。
+                    val sbn = resolveNotificationSbn(param.thisObject)
+                    val enabled = sbn != null &&
+                        RemoteSettings.isNotificationFreeformEnabled(context) &&
+                        RemoteSettings.isNotificationEnabled(context, sbn.packageName)
+                    if (!enabled || sbn == null) {
+                        // 行被复用给未勾选应用/总开关关闭时，清掉上次绑定的
+                        // 点击监听（图标已由系统 applyBubbleAction 重置），
+                        // 否则点击会打开上一条通知的应用。
+                        if (touchedButtons.remove(imageView)) {
+                            imageView.setOnClickListener(null)
+                        }
+                        return@after
+                    }
+
                     val icon = loadFreeformIcon(context) ?: return@after
                     runCatching {
                         imageView.setImageDrawable(icon)
@@ -168,6 +185,7 @@ object HookNotificationAction {
                         imageView.setOnClickListener {
                             launchFreeform(context, sbn)
                         }
+                        touchedButtons.add(imageView)
                     }.onFailure { XLog.e("$TAG bind freeform action failed", it) }
                 }
             }?.forEach(HookRegistry::register)
