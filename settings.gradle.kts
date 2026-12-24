@@ -4,12 +4,14 @@
 // build.gradle.kts）：
 //  - androidx.* / com.android.* / com.google.android.* 只在 Google Maven；
 //  - de.robv.android.xposed 只在 api.xposed.info；
-//  - com.github.bumptech.glide、com.github.promeg 虽是 com.github.* 前缀，
-//    但官方发布在 Maven Central，所以 mavenCentral 不能排除 com.github.*，
-//    jitpack 只能排在 mavenCentral 之后作兜底，否则会把这两个依赖劫持到
-//    jitpack 的 GitHub 构建产物（版本命名与产物来源都不同）；
-//  - 阿里云 public 是 Maven Central 的镜像，排最后且排除上面所有专属坐标，
-//    只作 Central 不可达时的兜底（国内构建速度靠它，但不让它冒充官方源）。
+//  - com.github.bumptech.glide 虽是 com.github.* 前缀，但官方发布在
+//    Maven Central，所以 mavenCentral 不能排除 com.github.*，jitpack 只能
+//    排在 mavenCentral 之后作兜底，否则会把 glide 劫持到 jitpack 的
+//    GitHub 构建产物（版本命名与产物来源都不同）；
+//  - com.github.promeg:tinypinyin 不在 Maven Central（实测 404），只在
+//    阿里云 public（jcenter 聚合）有，所以阿里云必须放行这一个 group；
+//  - 阿里云 public 排最后且排除上面所有专属坐标，只作 Central 不可达时
+//    的兜底（国内构建速度靠它，但不让它冒充官方源）。
 pluginManagement {
     repositories {
         // AGP 插件 marker（com.android.application/library）与 AGP 本体只在 Google Maven
@@ -61,15 +63,17 @@ dependencyResolutionManagement {
                 excludeGroupByRegex("com\\.android(\\..*)?")
                 excludeGroupByRegex("com\\.google\\.android(\\..*)?")
                 excludeGroup("de.robv.android.xposed")
-                // 注意：不排除 com.github.* —— glide/tinypinyin 官方就在 Central
+                // 注意：不排除 com.github.* —— glide 官方就在 Central
             }
         }
         // 当前没有依赖真正来自 jitpack；保留作 com.github.* 的兜底，
-        // 排在 Central 之后确保 glide/tinypinyin 优先走官方 Central 产物
+        // 排在 Central 之后确保 glide 优先走官方 Central 产物；
+        // tinypinyin 在 jitpack 没有对应坐标，排除以免无谓请求
         maven {
             url = uri("https://jitpack.io")
             content {
                 includeGroupByRegex("com\\.github\\..*")
+                excludeGroup("com.github.promeg")
             }
         }
         // 阿里云 public 镜像：只镜像 Central 的普通 group，
@@ -80,7 +84,8 @@ dependencyResolutionManagement {
                 excludeGroupByRegex("androidx\\..*")
                 excludeGroupByRegex("com\\.android(\\..*)?")
                 excludeGroupByRegex("com\\.google\\.android(\\..*)?")
-                excludeGroupByRegex("com\\.github\\..*")
+                // com.github.* 中只放行 tinypinyin 的 com.github.promeg
+                excludeGroupByRegex("com\\.github\\.(?!promeg$).*")
                 excludeGroup("de.robv.android.xposed")
                 excludeGroup("io.github.libxposed")
             }
