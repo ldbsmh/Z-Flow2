@@ -71,7 +71,7 @@ public final class Engine implements WindowBackend {
             observation.submitted(OpenResult.UNAVAILABLE);observation.complete(OpenResult.UNAVAILABLE);return observation;
         }
         try{
-            if(request.isNotification())Wire.openNotification(host,request.getPackageName(),launch.launch,launch.fill,reply);
+            if(request.isNotification())Wire.openNotification(host,request.getPackageName(),request.getUserId(),launch.launch,launch.fill,reply);
             else Wire.openApp(host,request.getPackageName(),request.getTaskId(),true,request.isMini(),request.getUserId(),reply);
             observation.submitted(OpenResult.SUBMITTED);
         }catch(RuntimeException|LinkageError failure){
@@ -103,9 +103,28 @@ public final class Engine implements WindowBackend {
         SystemUiHost host=SystemUiHost.live;
         return host==null?"no-host":host.notificationBackendState();
     }
-    public static String notificationForegroundPackage(){
+    /** 前台任务 (包名,userId)；userId=-1 表示读不到。taskId/windowingMode 只作诊断。 */
+    public static final class NotificationForeground {
+        public final String packageName;
+        public final int userId;
+        public final int taskId;
+        public final int windowingMode;
+        NotificationForeground(String packageName,int userId,int taskId,int windowingMode){
+            this.packageName=packageName;this.userId=userId;
+            this.taskId=taskId;this.windowingMode=windowingMode;
+        }
+    }
+    public static NotificationForeground notificationForeground(){
         SystemUiHost host=SystemUiHost.live;
-        return host==null?null:host.notificationForegroundPackage();
+        if(host==null)return null;
+        SystemUiHost.ForegroundApp foreground=host.notificationForeground();
+        return foreground==null?null:new NotificationForeground(
+            foreground.pkg(),foreground.userId(),foreground.taskId(),foreground.windowingMode());
+    }
+    /** 上一次前台采样时的任务栈快照（判定日志用，区分全屏/迷你/分身现场）。 */
+    public static String notificationForegroundDiagnostics(){
+        SystemUiHost host=SystemUiHost.live;
+        return host==null?"fgTasks=no-host":host.notificationForegroundDiagnostics();
     }
     public static void notificationOpenStarted(){
         SystemUiHost host=SystemUiHost.live;

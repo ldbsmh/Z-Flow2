@@ -162,12 +162,23 @@ object RemoteSettings {
         } as? Boolean
     }
 
+    /** 通知白名单键：`packageName|userId`，与数据库主键、勾选页键一致。 */
+    internal fun notificationKey(packageName: String, userId: Int): String =
+        "$packageName|$userId"
+
+    /** 名单纯判定：键集合为 null 表示冷缓存/查询失败，与不在名单区分。 */
+    internal fun notificationListState(
+        keys: Set<String>?,
+        packageName: String,
+        userId: Int,
+    ): Boolean? = keys?.contains(notificationKey(packageName, userId))
+
     /**
-     * 读取被勾选“接管通知”的应用包名集合。
-     * @return 勾选应用包名 Set；查询失败（Provider 不可用 / 被拒绝）时返回 null。
+     * 读取被勾选“接管通知”的应用键集合（`packageName|userId`）。
+     * @return 勾选键 Set；查询失败（Provider 不可用 / 被拒绝）时返回 null。
      */
-    fun getNotificationEnabledApps(context: Context): Set<String>? {
-        val key = "notification_enabled_apps"
+    fun getNotificationEnabledKeys(context: Context): Set<String>? {
+        val key = "notification_enabled_keys"
         val now = android.os.SystemClock.uptimeMillis()
         @Suppress("UNCHECKED_CAST")
         return cache.get(key, now) {
@@ -180,20 +191,13 @@ object RemoteSettings {
     }
 
     /**
-     * 高频路径使用的单包名判断：
-     * 同一包名在缓存窗口内只做一次 Set 查询，避免每次手势都复制整个集合。
-     * 查询失败时返回 false（不接管），保证兜底安全。
+     * 同 [notificationListState] 的缓存读取版：名单冷启动未预热 / 刷新失败时
+     * 返回 null，与「该应用确实不在名单里」区分（诊断日志用，见
+     * [notificationFreeformState]）。按 (包名,userId) 查，分身与主用户互不串。
      */
-    fun isNotificationEnabled(context: Context, packageName: String): Boolean =
-        notificationEnabledState(context, packageName) ?: false
-
-    /**
-     * 同 [isNotificationEnabled]，但名单冷启动未预热 / 刷新失败时返回 null，
-     * 与「该应用确实不在名单里」区分（诊断日志用，见 [notificationFreeformState]）。
-     */
-    fun notificationEnabledState(context: Context, packageName: String): Boolean? {
+    fun notificationEnabledState(context: Context, packageName: String, userId: Int): Boolean? {
         if (packageName.isBlank()) return false
-        return getNotificationEnabledApps(context)?.contains(packageName)
+        return notificationListState(getNotificationEnabledKeys(context), packageName, userId)
     }
 
     /**
@@ -208,7 +212,7 @@ object RemoteSettings {
      */
     fun prewarmNotification(context: Context) {
         notificationFreeformState(context)
-        getNotificationEnabledApps(context)
+        getNotificationEnabledKeys(context)
     }
 
     /**
