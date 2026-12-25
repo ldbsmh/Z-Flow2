@@ -35,7 +35,7 @@ Z-Flow 只有一个小窗内核：**NC 引擎**。没有内核选择器、没有
 |---|---|
 | 桌面长按图标开小窗 | `popup_freeform_enable`，HookLauncher → `SOURCE_POPUP` |
 | **多任务卡片上滑开小窗** | HookSwipeGesture → `SOURCE_RECENT_SWIPE`，携带被上滑卡片的 `taskId`；引擎从最近任务认领，按包名校验防任务号复用 |
-| **通知栏小窗按钮** | `notify_freeform`，HookNotificationAction → `SOURCE_NOTIFICATION`；`openNotification` 保留通知的着陆 Activity；**入口受 Z-Flow 通知白名单（Room `notification_apps`）约束** |
+| **点击通知以小窗打开** | `notify_freeform`，HookNotificationAction → `SOURCE_NOTIFICATION`；`openNotification` 保留通知的着陆 Activity；**入口受 Z-Flow 通知白名单（Room `notification_apps`）约束** |
 | **底角上滑轮盘** | `radial_gesture_enable`，Launcher 手势 hook → `SOURCE_RADIAL`；从可配置的底角触发区斜向上滑，三环最多 13 个应用，松手即以小窗打开 |
 | 侧边栏快捷应用 | Z-Flow 自己的悬浮侧边栏选应用后走统一链路 |
 | 开放 API | `open-api_zh-Hans.md` 的两个入口（`start_freeform` 广播 / 快捷磁贴），都落到 `FreeformRequestReceiver` |

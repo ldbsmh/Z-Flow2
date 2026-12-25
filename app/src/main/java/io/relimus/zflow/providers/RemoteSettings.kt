@@ -141,7 +141,15 @@ object RemoteSettings {
      * 读取“通知小窗”总开关（notify_freeform）。
      * 关掉时点击通知走原生全屏打开，不改道小窗。
      */
-    fun isNotificationFreeformEnabled(context: Context): Boolean {
+    fun isNotificationFreeformEnabled(context: Context): Boolean =
+        notificationFreeformState(context) ?: false
+
+    /**
+     * 同 [isNotificationFreeformEnabled]，但冷启动未预热 / 刷新失败时返回 null，
+     * 与「用户确实关掉了」区分。通知点击判定靠它记诊断日志：
+     * 冷缓存走原生是暂时的，开关关走原生是预期的，两者不能混为一谈。
+     */
+    fun notificationFreeformState(context: Context): Boolean? {
         val now = android.os.SystemClock.uptimeMillis()
         val cacheKey = "notify_freeform"
         return cache.get(cacheKey, now) {
@@ -151,7 +159,7 @@ object RemoteSettings {
                     !result.containsKey(NotificationSettingsProvider.EXTRA_ENABLED)) null
                 else result.getBoolean(NotificationSettingsProvider.EXTRA_ENABLED, false)
             }.getOrNull()
-        } as? Boolean ?: false
+        } as? Boolean
     }
 
     /**
@@ -176,10 +184,31 @@ object RemoteSettings {
      * 同一包名在缓存窗口内只做一次 Set 查询，避免每次手势都复制整个集合。
      * 查询失败时返回 false（不接管），保证兜底安全。
      */
-    fun isNotificationEnabled(context: Context, packageName: String): Boolean {
+    fun isNotificationEnabled(context: Context, packageName: String): Boolean =
+        notificationEnabledState(context, packageName) ?: false
+
+    /**
+     * 同 [isNotificationEnabled]，但名单冷启动未预热 / 刷新失败时返回 null，
+     * 与「该应用确实不在名单里」区分（诊断日志用，见 [notificationFreeformState]）。
+     */
+    fun notificationEnabledState(context: Context, packageName: String): Boolean? {
         if (packageName.isBlank()) return false
-        // 冷启动名单未预热时返回 false（通知走原生打开），后台刷新后下一次准确。
-        return getNotificationEnabledApps(context)?.contains(packageName) ?: false
+        return getNotificationEnabledApps(context)?.contains(packageName)
+    }
+
+    /**
+     * 预热通知判定要读的两份缓存（总开关 + 名单），后台刷新、不阻塞调用方。
+     *
+     * 通知 Hook 装好后就该调用：否则 SystemUI 冷启动后第一次点击时开关缓存
+     * 是冷的、走原生全屏，且判定短路连名单都不预热，第二次点击名单又是冷的，
+     * 要到第三次才可能小窗——用户只会看到「点击通知以小窗打开不生效」。
+     * 上游 NativeComplements 的配置常驻 SystemUI 宿主进程、无此冷启动问题；
+     * Z-Flow 的开关/名单在自己进程的 Provider 后面，必须主动预热补齐。
+     * 顺带把名单变更观察者在后台线程注册好（[call] 内完成）。
+     */
+    fun prewarmNotification(context: Context) {
+        notificationFreeformState(context)
+        getNotificationEnabledApps(context)
     }
 
     /**

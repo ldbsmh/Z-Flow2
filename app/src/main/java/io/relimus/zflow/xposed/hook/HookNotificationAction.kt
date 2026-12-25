@@ -10,11 +10,14 @@ import android.os.PowerManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.StatusBarNotification
 import android.view.Display
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import io.github.kyuubiran.ezxhelper.core.util.ClassUtil.loadClass
+import io.github.libxposed.api.XposedInterface
 import io.relimus.zflow.broadcast.StartFreeformReceiver
 import io.relimus.zflow.security.BroadcastAuth
 import io.relimus.zflow.providers.RemoteSettings
@@ -43,6 +46,17 @@ import java.lang.reflect.Modifier
  * 自己的总开关 + 应用名单（[RemoteSettings]），派发走既有 StartFreeformReceiver
  * 广播（带原 content PendingIntent 保留着陆页），广播通道没有同步回执，
  * 下游拒绝时无法在本 Hook 内补发原生点击（见汇报）。
+ *
+ * 资格一端还有一处上游没有的冷启动问题：上游配置常驻 SystemUI 宿主进程，
+ * Z-Flow 的开关/名单要跨进程读 Provider 且读路径永不同步 IPC（启动器 ANR
+ * 教训），冷缓存只能先走原生、后台刷新。装好 Hook 后必须主动预热
+ * （[schedulePrewarm]），判定里也要把开关与名单两份缓存都触发刷新、
+ * 不能短路，否则 SystemUI 冷启动后前两次点击都全屏打开，看起来就是不生效。
+ *
+ * 每次点击的判定结果都记一行日志（tag Z-Flow，关键字
+ * `HookNotificationAction click`）：改道还是原生、原生原因是什么。
+ * 真机反馈「全屏打开」时先看这行——没有这行说明 Hook 没执行到
+ * （没装上/被内联/ROM 点击路径不同），有这行按 reason 查对应一环。
  */
 object HookNotificationAction {
 
@@ -69,6 +83,16 @@ object HookNotificationAction {
     private var inited = false
     private var hookGeneration = -1L
 
+    /**
+     * libxposed 入口（[ZFlowModule]）注入的框架接口，deoptimize 走它。
+     * 上游直接 `module.deoptimize(run)`；经典 API 82 的 XposedBridge 没有
+     * 这个方法，之前反射调用大概率落空——runner 被 ART 内联进调用方时
+     * Hook 就永远不执行，点击全走原生且无任何日志。经典入口（老 LSPosed）
+     * 下此值为 null，退回反射尝试。
+     */
+    @Volatile
+    var module: XposedInterface? = null
+
     /** 本代次的成组安装；reset 时由 HookRegistry 统一撤销，这里只持有引用。 */
     private var installation: HookRegistry.Installation? = null
 
@@ -83,7 +107,33 @@ object HookNotificationAction {
         inited = installPrimary() || installLineage()
         if (!inited) {
             XLog.e("$TAG init failed: no notification click target; will retry on next dispatch")
+        } else {
+            schedulePrewarm()
         }
+    }
+
+    /**
+     * 装好 Hook 后预热开关/名单缓存（见类注释的冷启动问题）。
+     * onPackageLoaded 时 SystemUI 的 Application 还没创建、拿不到 Context，
+     * 在主线程上有限次延迟重试，拿到就预热一次；判定路径本身也会触发
+     * 后台刷新，这里只是把第一次点击前的冷窗口关掉。
+     */
+    private fun schedulePrewarm(attempt: Int = 0) {
+        val delays = longArrayOf(0L, 1_000L, 3_000L, 10_000L)
+        if (attempt >= delays.size) {
+            XLog.w("$TAG prewarm skipped: no host context after ${delays.size} attempts")
+            return
+        }
+        Handler(Looper.getMainLooper()).postDelayed({
+            val context = hostContext()
+            if (context == null) {
+                schedulePrewarm(attempt + 1)
+            } else {
+                BroadcastAuth.prewarm(context)
+                RemoteSettings.prewarmNotification(context)
+                XLog.i("$TAG notification settings prewarm issued")
+            }
+        }, delays[attempt])
     }
 
     // ==================== 资格判定（移植上游 NotificationWindow / SystemUiHost） ====================
@@ -110,29 +160,61 @@ object HookNotificationAction {
             notificationPackage != foregroundPackage
 
     /**
+     * “就绪”门的纯判定：null 表示就绪，否则是走原生的原因（进诊断日志）。
+     * 开关/名单为 null 表示冷缓存未预热（暂时走原生），与确实关掉/不在
+     * 名单里分开报。顺序与上游一致：先开关/名单，息屏时不问 Keyguard，
+     * 故 locked 只在 interactive 时才有意义。
+     */
+    internal fun readyReason(
+        switchState: Boolean?,
+        listState: Boolean?,
+        interactive: Boolean?,
+        keyguardLocked: Boolean?,
+    ): String? = when {
+        switchState == null -> "switch-cold"
+        !switchState -> "switch-off"
+        listState == null -> "list-cold"
+        !listState -> "not-in-list"
+        interactive == null -> "power-unavailable"
+        !interactive -> "screen-off"
+        keyguardLocked == null -> "keyguard-unavailable"
+        keyguardLocked -> "keyguard-locked"
+        else -> null
+    }
+
+    /**
      * Z-Flow 侧的“就绪”门：总开关 + 名单（保留 Z-Flow 语义），再加与上游相同的
      * 亮屏/未锁屏门——锁屏通知点击必须走原生认证流程。
-     * 顺序与上游一致：先开关/名单，息屏时不问 Keyguard。
+     * 开关与名单两份缓存**都**读一遍再判定：任一冷缓存都会触发后台刷新，
+     * 不能像以前那样开关冷就短路返回、名单永远等到下一次点击才开始预热。
+     * @return null 表示就绪，否则走原生的原因。
      */
-    private fun ready(context: Context, packageName: String): Boolean {
+    private fun readyReason(context: Context, packageName: String): String? {
         BroadcastAuth.prewarm(context)
-        if (!RemoteSettings.isNotificationFreeformEnabled(context)) return false
-        if (!RemoteSettings.isNotificationEnabled(context, packageName)) return false
-        val power = context.getSystemService(PowerManager::class.java) ?: return false
-        if (!power.isInteractive) return false
-        val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return false
-        return !keyguard.isKeyguardLocked
+        val switchState = RemoteSettings.notificationFreeformState(context)
+        val listState = RemoteSettings.notificationEnabledState(context, packageName)
+        val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive
+        // 与上游一致的短路：息屏时不问 Keyguard。
+        val keyguardLocked = if (interactive == true) {
+            context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked
+        } else {
+            null
+        }
+        return readyReason(switchState, listState, interactive, keyguardLocked)
     }
+
+    /** 判定结果：[click] 非空表示改道小窗；否则 [reason] 说明为什么走原生。 */
+    private class Decision(val click: Click?, val reason: String)
 
     private fun eligible(
         context: Context,
         notice: StatusBarNotification?,
         pending: PendingIntent?,
-    ): Click? {
-        if (notice == null || pending == null) return null
+    ): Decision {
+        if (notice == null || pending == null) return Decision(null, "missing-notice-or-pending")
         val packageName = notice.packageName
-        if (packageName in EXCLUDED_PACKAGES) return null
-        val notification = notice.notification ?: return null
+        if (packageName in EXCLUDED_PACKAGES) return Decision(null, "excluded-package")
+        val notification = notice.notification ?: return Decision(null, "missing-notification")
         if (!contentLaunch(
                 flags = notification.flags,
                 category = notification.category,
@@ -140,14 +222,26 @@ object HookNotificationAction {
                 pendingIsActivity = pending.isActivity,
                 pendingIsContentIntent = pending == notification.contentIntent,
             )
-        ) return null
+        ) return Decision(null, "not-content-launch")
         // PendingIntent 必须由通知所属用户创建。上游只接管当前用户
         // （notice.user == myUserHandle）；Z-Flow 下游按 userId 打开，
         // 保留工作资料/多用户支持，故这里只要求创建者与通知用户一致。
-        if (pending.creatorUserHandle != notice.user) return null
-        if (!ready(context, packageName)) return null
-        if (!backgroundTarget(packageName, foregroundPackage(context))) return null
-        return Click(notice, pending)
+        if (pending.creatorUserHandle != notice.user) {
+            return Decision(null, "creator-user-mismatch")
+        }
+        readyReason(context, packageName)?.let { return Decision(null, it) }
+        if (!backgroundTarget(packageName, foregroundPackage(context))) {
+            return Decision(null, "foreground-or-unknown")
+        }
+        return Decision(Click(notice, pending), "eligible")
+    }
+
+    /** 每次点击一行判定日志：改道/原生 + 原因。真机排查先看这行（见类注释）。 */
+    private fun logDecision(packageName: String?, decision: Decision) {
+        XLog.i(
+            "$TAG click pkg=$packageName decision=" +
+                if (decision.click != null) "freeform" else "native reason=${decision.reason}"
+        )
     }
 
     /**
@@ -179,7 +273,14 @@ object HookNotificationAction {
         mode == 2 || mode == 5
     }.getOrDefault(false)
 
-    private fun hostContext(): Context? = AndroidAppHelper.currentApplication()
+    /**
+     * SystemUI 进程的 Application。先走经典 API 的 AndroidAppHelper，
+     * 拿不到再退回 ActivityThread 反射（与手势路径 SwipeContextResolver
+     * 同一条）：libxposed 入口下经典 API 的初始化状态不保证，
+     * 这里返回 null 会让每次点击都静默走原生，必须有兜底。
+     */
+    private fun hostContext(): Context? =
+        AndroidAppHelper.currentApplication() ?: SwipeContextResolver.appContext()
 
     // ==================== 主路径：合成 lambda 对（上游 NotificationClick） ====================
 
@@ -203,38 +304,132 @@ object HookNotificationAction {
         return field
     }
 
+    /** 一个合成 lambda 的已核对字段：runner 用 [animate]，sender 用 [fill]/[display]。 */
+    internal class AdapterFields(
+        val type: Class<*>,
+        val entry: Field,
+        val pending: Field,
+        val animate: Field?,
+        val fill: Field?,
+        val display: Field?,
+    )
+
     /**
-     * R8 合成 lambda 编号不是源码契约：按已验证的字段布局 + 方法逐个探测，
-     * 与上游 SystemUiWindowTargets.notificationClick 完全一致。
+     * 兜底扫描的纯选择逻辑：在候选合成 lambda 里找字段类型组合与
+     * runner/sender 完全吻合的**唯一**一个——恰好一个 NotificationEntry、
+     * 一个 PendingIntent，外加 runner 的一个 boolean + run()，
+     * 或 sender 的一个 Intent、一个 int + startPendingIntent(adapter)。
+     * 零个或多个都返回 null（宁可不装也不猜错目标）。
+     * 厂商 ROM 改了捕获顺序时字段名 f$N 会整体漂移，上游的精确布局
+     * 探测会失败；类型组合不变，这条兜底才有意义。
+     */
+    internal fun selectClickAdapter(
+        candidates: List<Class<*>>,
+        entry: Class<*>,
+        runner: Boolean,
+        remoteAnimationAdapter: Class<*>,
+    ): AdapterFields? {
+        val matches = candidates.mapNotNull { type ->
+            val fields = type.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+            fun unique(fieldType: Class<*>): Field? =
+                fields.filter { it.type == fieldType }.singleOrNull()
+            val entryField = unique(entry) ?: return@mapNotNull null
+            val pendingField = unique(PendingIntent::class.java) ?: return@mapNotNull null
+            if (runner) {
+                val animate = unique(Boolean::class.javaPrimitiveType!!)
+                    ?: return@mapNotNull null
+                val run = runCatching { type.getDeclaredMethod("run") }.getOrNull()
+                    ?: return@mapNotNull null
+                if (run.returnType != Void.TYPE || Modifier.isStatic(run.modifiers)) {
+                    return@mapNotNull null
+                }
+                AdapterFields(type, entryField, pendingField, animate, null, null)
+            } else {
+                val fill = unique(Intent::class.java) ?: return@mapNotNull null
+                val display = unique(Int::class.javaPrimitiveType!!)
+                    ?: return@mapNotNull null
+                val start = runCatching {
+                    type.getDeclaredMethod("startPendingIntent", remoteAnimationAdapter)
+                }.getOrNull() ?: return@mapNotNull null
+                if (start.returnType != Int::class.javaPrimitiveType ||
+                    Modifier.isStatic(start.modifiers)
+                ) {
+                    return@mapNotNull null
+                }
+                AdapterFields(type, entryField, pendingField, null, fill, display)
+            }
+        }
+        return matches.singleOrNull()?.also { adapter ->
+            listOfNotNull(
+                adapter.entry, adapter.pending, adapter.animate, adapter.fill, adapter.display,
+            ).forEach { it.isAccessible = true }
+        }
+    }
+
+    /**
+     * NotificationEntry 里存 StatusBarNotification 的字段：先认上游的 mSbn，
+     * 没有再按类型找唯一的 StatusBarNotification 字段（沿父类链）。
+     */
+    internal fun selectSbnField(entry: Class<*>): Field? {
+        runCatching { field(entry, "mSbn", StatusBarNotification::class.java) }
+            .getOrNull()?.let { return it }
+        val matches = generateSequence(entry) { it.superclass }
+            .flatMap { it.declaredFields.asSequence() }
+            .filter {
+                it.type == StatusBarNotification::class.java &&
+                    !Modifier.isStatic(it.modifiers)
+            }
+            .toList()
+        return matches.singleOrNull()?.also { it.isAccessible = true }
+    }
+
+    /**
+     * R8 合成 lambda 编号不是源码契约：先按已验证的字段布局 + 方法逐个探测，
+     * 与上游 SystemUiWindowTargets.notificationClick 完全一致；精确布局
+     * 找不到时再走 [selectClickAdapter] 的类型组合兜底扫描。
      */
     private fun clickAdapter(
         loader: ClassLoader,
         base: String,
         entry: Class<*>,
         runner: Boolean,
-    ): Class<*> {
+    ): AdapterFields {
         val remoteAnimationAdapter = Class.forName("android.view.RemoteAnimationAdapter", false, loader)
+        val candidates = mutableListOf<Class<*>>()
         for (number in 0..64) {
-            try {
-                val type = Class.forName("$base\$\$ExternalSyntheticLambda$number", false, loader)
-                field(type, if (runner) "f\$1" else "f\$5", entry)
-                field(type, "f\$3", PendingIntent::class.java)
-                if (runner) {
-                    field(type, "f\$5", Boolean::class.javaPrimitiveType!!)
-                    type.getDeclaredMethod("run")
-                } else {
-                    field(type, "f\$4", Intent::class.java)
-                    field(type, "f\$2", Int::class.javaPrimitiveType!!)
-                    type.getDeclaredMethod("startPendingIntent", remoteAnimationAdapter)
-                }
-                return type
+            val type = try {
+                Class.forName("$base\$\$ExternalSyntheticLambda$number", false, loader)
             } catch (_: ClassNotFoundException) {
+                continue
+            }
+            candidates += type
+            try {
+                val entryField = field(type, if (runner) "f\$1" else "f\$5", entry)
+                val pendingField = field(type, "f\$3", PendingIntent::class.java)
+                return if (runner) {
+                    val animate = field(type, "f\$5", Boolean::class.javaPrimitiveType!!)
+                    type.getDeclaredMethod("run")
+                    AdapterFields(type, entryField, pendingField, animate, null, null)
+                } else {
+                    val fill = field(type, "f\$4", Intent::class.java)
+                    val display = field(type, "f\$2", Int::class.javaPrimitiveType!!)
+                    type.getDeclaredMethod("startPendingIntent", remoteAnimationAdapter)
+                    AdapterFields(type, entryField, pendingField, null, fill, display)
+                }
             } catch (_: NoSuchFieldException) {
             } catch (_: NoSuchMethodException) {
             } catch (_: IllegalStateException) {
             }
         }
-        throw NoSuchMethodException("notification click adapter")
+        val fallback = selectClickAdapter(candidates, entry, runner, remoteAnimationAdapter)
+        if (fallback != null) {
+            XLog.w(
+                "$TAG notification click adapter via fallback scan " +
+                    "runner=$runner type=${fallback.type.name}"
+            )
+            return fallback
+        }
+        throw NoSuchMethodException("notification click adapter runner=$runner")
     }
 
     private fun clickTarget(): ClickTarget {
@@ -244,8 +439,8 @@ object HookNotificationAction {
         val runner = clickAdapter(loader, base, entry, runner = true)
         val sender = clickAdapter(loader, base, entry, runner = false)
         val remoteAnimationAdapter = Class.forName("android.view.RemoteAnimationAdapter", false, loader)
-        val run = runner.getDeclaredMethod("run")
-        val start = sender.getDeclaredMethod("startPendingIntent", remoteAnimationAdapter)
+        val run = runner.type.getDeclaredMethod("run")
+        val start = sender.type.getDeclaredMethod("startPendingIntent", remoteAnimationAdapter)
         check(
             run.returnType == Void.TYPE && start.returnType == Int::class.javaPrimitiveType &&
                 !Modifier.isStatic(run.modifiers) && !Modifier.isStatic(start.modifiers)
@@ -255,14 +450,15 @@ object HookNotificationAction {
         return ClickTarget(
             run = run,
             start = start,
-            runEntry = field(runner, "f\$1", entry),
-            runPending = field(runner, "f\$3", PendingIntent::class.java),
-            runAnimate = field(runner, "f\$5", Boolean::class.javaPrimitiveType!!),
-            startEntry = field(sender, "f\$5", entry),
-            startPending = field(sender, "f\$3", PendingIntent::class.java),
-            startFill = field(sender, "f\$4", Intent::class.java),
-            startDisplay = field(sender, "f\$2", Int::class.javaPrimitiveType!!),
-            sbn = field(entry, "mSbn", StatusBarNotification::class.java),
+            runEntry = runner.entry,
+            runPending = runner.pending,
+            runAnimate = runner.animate!!,
+            startEntry = sender.entry,
+            startPending = sender.pending,
+            startFill = sender.fill!!,
+            startDisplay = sender.display!!,
+            sbn = selectSbnField(entry)
+                ?: throw NoSuchFieldException("notification entry sbn field"),
         )
     }
 
@@ -278,13 +474,20 @@ object HookNotificationAction {
                     try {
                         val context = hostContext()
                         val entry = if (owner == null) null else target.runEntry.get(owner)
-                        if (context != null && entry != null) {
-                            selected = eligible(
+                        val notice = entry?.let {
+                            target.sbn.get(it) as? StatusBarNotification
+                        }
+                        val decision = when {
+                            context == null -> Decision(null, "no-host-context")
+                            entry == null -> Decision(null, "missing-entry")
+                            else -> eligible(
                                 context,
-                                target.sbn.get(entry) as? StatusBarNotification,
+                                notice,
                                 target.runPending.get(owner) as? PendingIntent,
                             )
                         }
+                        selected = decision.click
+                        logDecision(notice?.packageName, decision)
                         if (selected != null && owner != null) {
                             // 关掉原生转场动画：改道后没有全屏 Activity 承接动画。
                             animated = target.runAnimate.getBoolean(owner)
@@ -318,28 +521,44 @@ object HookNotificationAction {
                     val owner = param.thisObject ?: return
                     var handoff = false
                     var context: Context? = null
+                    var handoffReason = "unknown"
                     try {
                         context = hostContext()
                         // 与上游一致的二次核对：仍就绪、默认显示器、前台未变、
                         // 且发送的正是 runner 里判定过的那条通知与 PendingIntent。
                         // fill-in Intent（startFill）Z-Flow 广播通道无对应字段，
                         // 与旧按钮方案一样不透传（下游 prepareNotification 的 fill 恒为 null）。
-                        if (context != null &&
-                            ready(context, selected.notice.packageName) &&
-                            target.startDisplay.getInt(owner) == Display.DEFAULT_DISPLAY &&
-                            backgroundTarget(
-                                selected.notice.packageName,
-                                foregroundPackage(context),
-                            ) &&
-                            selected.pending == target.startPending.get(owner) &&
-                            selected.notice == target.sbn.get(target.startEntry.get(owner))
-                        ) {
-                            handoff = true
+                        handoffReason = when {
+                            context == null -> "no-host-context"
+                            target.startDisplay.getInt(owner) != Display.DEFAULT_DISPLAY ->
+                                "non-default-display"
+                            selected.pending != target.startPending.get(owner) ->
+                                "pending-mismatch"
+                            selected.notice != target.sbn.get(target.startEntry.get(owner)) ->
+                                "notice-mismatch"
+                            else -> readyReason(context, selected.notice.packageName)
+                                ?: if (backgroundTarget(
+                                        selected.notice.packageName,
+                                        foregroundPackage(context),
+                                    )
+                                ) {
+                                    handoff = true
+                                    "eligible"
+                                } else {
+                                    "foreground-or-unknown"
+                                }
                         }
                     } catch (error: Exception) {
+                        handoffReason = "exception"
                         XLog.e("$TAG notification click handoff check failed", error)
                     }
-                    if (!handoff || context == null) return
+                    if (!handoff || context == null) {
+                        XLog.i(
+                            "$TAG click pkg=${selected.notice.packageName} " +
+                                "decision=native reason=handoff-$handoffReason"
+                        )
+                        return
+                    }
                     // 广播同步发送失败（鉴权/组件不可用）说明尚未派发，退回原生发送；
                     // 发送成功后下游无同步回执，不再补发，避免双开。
                     if (launchFreeform(context, selected)) {
@@ -347,19 +566,37 @@ object HookNotificationAction {
                     }
                 }
             })
-            // 与上游一致：deoptimize runner，避免调用方内联使 Hook 失效。
-            // 经典 API 82 无此方法，LSPosed 运行时提供，反射调用、缺失不阻断安装。
-            runCatching {
-                XposedBridge::class.java
-                    .getMethod("deoptimizeMethod", java.lang.reflect.Member::class.java)
-                    .invoke(null, target.run)
-            }.onFailure { XLog.w("$TAG deoptimizeMethod unavailable: ${it.javaClass.simpleName}") }
+            // 与上游一致：deoptimize，避免调用方内联使 Hook 失效（runner 被
+            // 内联则判定永不执行、sender 被内联进 runner 则改道永不发生，
+            // 两者都表现为点击全屏打开且无日志，故两个都 deoptimize）。
+            // 走 libxposed 接口（上游同款）；经典入口无 module 时退回反射
+            // 经典 API，缺失不阻断安装但必须留日志。
+            val framework = module
+            if (framework != null) {
+                val runOk = runCatching { framework.deoptimize(target.run) }
+                    .getOrDefault(false)
+                val startOk = runCatching { framework.deoptimize(target.start) }
+                    .getOrDefault(false)
+                XLog.i("$TAG deoptimize run=$runOk start=$startOk")
+            } else {
+                runCatching {
+                    val deoptimize = XposedBridge::class.java
+                        .getMethod("deoptimizeMethod", java.lang.reflect.Member::class.java)
+                    deoptimize.invoke(null, target.run)
+                    deoptimize.invoke(null, target.start)
+                }.onFailure {
+                    XLog.w("$TAG deoptimize unavailable: ${it.javaClass.simpleName}")
+                }
+            }
             installation = scope
             XLog.i("$TAG notification click hooks installed (primary)")
             return true
         } catch (error: Throwable) {
             scope.close()
-            XLog.w("$TAG primary notification click target unavailable: ${error.javaClass.simpleName}")
+            XLog.w(
+                "$TAG primary notification click target unavailable: " +
+                    "${error.javaClass.simpleName}: ${error.message}"
+            )
             return false
         }
     }
@@ -375,14 +612,35 @@ object HookNotificationAction {
             val entry = loadClass(
                 "com.android.systemui.statusbar.notification.collection.NotificationEntry"
             )
-            val send = starter.getDeclaredMethod(
-                "sendPendingIntent",
-                PendingIntent::class.java,
-                Intent::class.java,
-                Bundle::class.java,
-                entry,
-            )
-            val sbn = entry.getDeclaredMethod("getSbn")
+            // 先认上游的方法名；厂商改名时按签名找唯一候选，找不到/不唯一就放弃。
+            val send = runCatching {
+                starter.getDeclaredMethod(
+                    "sendPendingIntent",
+                    PendingIntent::class.java,
+                    Intent::class.java,
+                    Bundle::class.java,
+                    entry,
+                )
+            }.getOrNull() ?: starter.declaredMethods.filter { method ->
+                method.returnType == Int::class.javaPrimitiveType &&
+                    !Modifier.isStatic(method.modifiers) &&
+                    method.parameterTypes.contentEquals(
+                        arrayOf(
+                            PendingIntent::class.java,
+                            Intent::class.java,
+                            Bundle::class.java,
+                            entry,
+                        )
+                    )
+            }.singleOrNull()
+                ?: throw NoSuchMethodException("notification send method")
+            val sbn = runCatching { entry.getDeclaredMethod("getSbn") }.getOrNull()
+                ?: entry.declaredMethods.filter { method ->
+                    method.returnType == StatusBarNotification::class.java &&
+                        method.parameterCount == 0 &&
+                        !Modifier.isStatic(method.modifiers)
+                }.singleOrNull()
+                ?: throw NoSuchMethodException("notification entry sbn getter")
             check(
                 send.returnType == Int::class.javaPrimitiveType &&
                     !Modifier.isStatic(send.modifiers) &&
@@ -408,13 +666,24 @@ object HookNotificationAction {
                         }
                         if (display == Display.DEFAULT_DISPLAY) {
                             context = hostContext()
-                            if (context != null) {
-                                selected = eligible(
+                            val notice = sbn.invoke(param.args.getOrNull(3))
+                                as? StatusBarNotification
+                            val decision = if (context == null) {
+                                Decision(null, "no-host-context")
+                            } else {
+                                eligible(
                                     context,
-                                    sbn.invoke(param.args.getOrNull(3)) as? StatusBarNotification,
+                                    notice,
                                     param.args.getOrNull(0) as? PendingIntent,
                                 )
                             }
+                            selected = decision.click
+                            logDecision(notice?.packageName, decision)
+                        } else {
+                            XLog.i(
+                                "$TAG click pkg=null decision=native " +
+                                    "reason=non-default-display"
+                            )
                         }
                     } catch (error: Exception) {
                         selected = null
@@ -431,7 +700,10 @@ object HookNotificationAction {
             return true
         } catch (error: Throwable) {
             scope.close()
-            XLog.e("$TAG notification click unavailable: ${error.javaClass.simpleName}")
+            XLog.e(
+                "$TAG notification click unavailable: " +
+                    "${error.javaClass.simpleName}: ${error.message}"
+            )
             return false
         }
     }

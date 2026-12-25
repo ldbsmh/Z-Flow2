@@ -23,6 +23,9 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 class ZFlowModule : XposedModule() {
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
+        // 通知点击 Hook 的 deoptimize 要走 libxposed 接口（经典 API 82 没有），
+        // 在分发之前就把框架接口交给它。
+        HookNotificationAction.module = this
         Log.i(
             TAG,
             "module loaded process=${param.processName} systemServer=${param.isSystemServer}"

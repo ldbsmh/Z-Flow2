@@ -338,8 +338,8 @@ NC 引擎自己有一套 `corner` 偏好（`Config.java`），SystemUI 宿主启
 
 ### 通知跳转与白名单
 
-通知入口（通知上的小窗按钮 / 点通知开小窗）由 Z-Flow 自己的通知钩子
-（`HookNotificationAction`）发起，三个挂点全部先查
+通知入口（点击被选应用的通知正文以小窗打开）由 Z-Flow 自己的通知钩子
+（`HookNotificationAction`）发起，点击判定先查总开关与
 `RemoteSettings.isNotificationEnabled`（Room 的通知白名单），再走统一链路
 `FreeformRequestHandler.create` → `NcWindowBackend.openNotification`。
 引擎侧的通知接管（`NotificationWindow`）从未安装，已在精简时删除。
