@@ -39,6 +39,73 @@ class HookNotificationActionTest {
         assertFalse(contentLaunch(pendingIsActivity = false))
     }
 
+    /**
+     * not-content-launch 必须带子原因：广播型 contentIntent、点击 pending
+     * 被包装、分组摘要三类现场 detail 各不相同，一行日志即可定位
+     * （2026-12-26 起点读书真机现场，旧日志只有 reason）。
+     */
+    @Test fun contentLaunchDetailNamesTheFailingSubCondition() {
+        fun detail(
+            flags: Int = 0,
+            category: String? = null,
+            hasFullScreenIntent: Boolean = false,
+            pendingIsActivity: Boolean = true,
+            pendingIsContentIntent: Boolean = true,
+            contentIntentIsActivity: Boolean? = true,
+        ): String = HookNotificationAction.contentLaunchDetail(
+            flags, category, hasFullScreenIntent,
+            pendingIsActivity, pendingIsContentIntent, contentIntentIsActivity,
+        )
+        assertEquals(
+            "isActivity=true,isContent=true,contentIsActivity=true," +
+                "flags=0x0,category=null,fullScreen=false",
+            detail(),
+        )
+        // 广播/服务型 contentIntent：pending 就是 contentIntent，但不是 Activity
+        assertEquals(
+            "isActivity=false,isContent=true,contentIsActivity=false," +
+                "flags=0x0,category=null,fullScreen=false",
+            detail(pendingIsActivity = false, contentIntentIsActivity = false),
+        )
+        // 点击 pending 被 ROM 包装/蹦床替换：是 Activity 但不等于 contentIntent
+        assertEquals(
+            "isActivity=true,isContent=false,contentIsActivity=true," +
+                "flags=0x0,category=null,fullScreen=false",
+            detail(pendingIsContentIntent = false),
+        )
+        // 分组摘要：flags 带 0x200 位
+        assertTrue(detail(flags = Notification.FLAG_GROUP_SUMMARY).contains("flags=0x200"))
+        assertTrue(detail(category = Notification.CATEGORY_CALL).contains("category=call"))
+        assertTrue(detail(hasFullScreenIntent = true).contains("fullScreen=true"))
+        // contentIntent 缺失
+        assertTrue(
+            detail(pendingIsContentIntent = false, contentIntentIsActivity = null)
+                .contains("contentIsActivity=null"),
+        )
+    }
+
+    /**
+     * sender 二次核对与上游一致：只核显示器/身份/就绪/前台，
+     * 不重跑 contentLaunch——runner 已通过的点击不能在 sender 被误杀。
+     */
+    @Test fun senderHandoffDoesNotRerunContentLaunch() {
+        fun handoff(
+            displayIsDefault: Boolean = true,
+            pendingMatches: Boolean = true,
+            noticeMatches: Boolean = true,
+            readyReason: String? = null,
+            foregroundReason: String? = null,
+        ): String? = HookNotificationAction.senderHandoffReason(
+            displayIsDefault, pendingMatches, noticeMatches, readyReason, foregroundReason,
+        )
+        assertNull(handoff())
+        assertEquals("non-default-display", handoff(displayIsDefault = false))
+        assertEquals("pending-mismatch", handoff(pendingMatches = false))
+        assertEquals("notice-mismatch", handoff(noticeMatches = false))
+        assertEquals("not-in-list", handoff(readyReason = "not-in-list"))
+        assertEquals("foreground-same", handoff(foregroundReason = "foreground-same"))
+    }
+
     @Test fun summaryCallAlarmAndFullscreenKeepNativeHandling() {
         assertFalse(contentLaunch(flags = Notification.FLAG_GROUP_SUMMARY))
         assertFalse(contentLaunch(category = Notification.CATEGORY_CALL))
@@ -192,6 +259,7 @@ class HookNotificationActionTest {
             remoteAnimationAdapter = FakeAdapter::class.java,
         )
         assertEquals(FakeRunner::class.java, runner?.type)
+        assertTrue(runner?.viaFallback == true)
         assertEquals("entry", runner?.entry?.name)
         assertEquals("pending", runner?.pending?.name)
         assertEquals("animate", runner?.animate?.name)
