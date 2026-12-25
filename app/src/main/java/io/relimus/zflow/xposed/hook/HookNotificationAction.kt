@@ -1,19 +1,23 @@
 package io.relimus.zflow.xposed.hook
 
-import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.AndroidAppHelper
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.PendingIntent
-import android.os.PowerManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.ResultReceiver
 import android.service.notification.StatusBarNotification
 import android.view.Display
+import android.widget.Toast
+import dev.local.sunwindowdemo.Engine
+import io.relimus.zflow.contracts.OpenResult
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import io.github.kyuubiran.ezxhelper.core.util.ClassUtil.loadClass
@@ -41,11 +45,17 @@ import java.lang.reflect.Modifier
  * 下拉栏收起都仍走原生点击流程。任何一处对不上（类/字段/签名/资格/显示器）
  * 都不改道，原生点击原样执行。
  *
- * 与上游的差异只在“资格”与“派发”两端：上游是单开关、无名单，派发走引擎
- * ResultReceiver 且失败时由 SystemUI 宿主补发原 PendingIntent；Z-Flow 保留
- * 自己的总开关 + 应用名单（[RemoteSettings]），派发走既有 StartFreeformReceiver
- * 广播（带原 content PendingIntent 保留着陆页），广播通道没有同步回执，
- * 下游拒绝时无法在本 Hook 内补发原生点击（见汇报）。
+ * 判定与前台检测与上游逐项对齐（就绪门构成、contentLaunch、当前用户、
+ * backgroundTarget、排除包、sender 二次核对），只保留两类差异：
+ * (a) 用户要求的通知白名单 + 总开关门（[RemoteSettings]，对应上游
+ * config.enabled + notificationWindow 两个开关的位置）；
+ * (b) 引擎交接：上游在 SystemUI 内直接 Wire.openNotification 到
+ * system_server 引擎，Z-Flow 经 StartFreeformReceiver 广播到本应用进程
+ * 再由 Engine 派发，中间多一层黑名单裁决与请求队列。fill-in Intent 与
+ * ResultReceiver 回执都已透传对齐：下游确认未派发（拒绝/不可用）时
+ * 本 Hook 补发原生 PendingIntent，重复请求（superseded）收手防双开，
+ * 已派发后失败只提示不重发（上游此时 moveTaskToFront，回执里没有
+ * taskId 穿过 OpenResult 契约，这是保留差异）。
  *
  * 资格一端还有一处上游没有的冷启动问题：上游配置常驻 SystemUI 宿主进程，
  * Z-Flow 的开关/名单要跨进程读 Provider 且读路径永不同步 IPC（启动器 ANR
@@ -161,16 +171,21 @@ object HookNotificationAction {
 
     /**
      * “就绪”门的纯判定：null 表示就绪，否则是走原生的原因（进诊断日志）。
-     * 开关/名单为 null 表示冷缓存未预热（暂时走原生），与确实关掉/不在
-     * 名单里分开报。顺序与上游一致：先开关/名单，息屏时不问 Keyguard，
-     * 故 locked 只在 interactive 时才有意义。
+     * 构成与顺序对齐上游 notificationWindowReady：宿主就绪 + 配置开关 +
+     * 后端就绪，再亮屏/未锁屏（息屏短路不问 Keyguard）。配置开关一格
+     * Z-Flow 是总开关 + 白名单两份缓存：null 表示冷缓存未预热（暂时走
+     * 原生），与确实关掉/不在名单里分开报。
      */
     internal fun readyReason(
+        hostReady: Boolean,
+        backendReady: Boolean,
         switchState: Boolean?,
         listState: Boolean?,
         interactive: Boolean?,
         keyguardLocked: Boolean?,
     ): String? = when {
+        !hostReady -> "host-not-ready"
+        !backendReady -> "backend-not-ready"
         switchState == null -> "switch-cold"
         !switchState -> "switch-off"
         listState == null -> "list-cold"
@@ -182,15 +197,55 @@ object HookNotificationAction {
         else -> null
     }
 
+    /** 前台判定原因：null 表示通知应用在后台可改道；与上游 backgroundTarget 同义但分开报。 */
+    internal fun foregroundReason(notificationPackage: String?, foregroundPackage: String?): String? =
+        when {
+            foregroundPackage == null -> "foreground-unknown"
+            foregroundPackage == notificationPackage -> "foreground-same"
+            else -> null
+        }
+
+    /** 用户判定原因：上游只接管当前用户，通知与 PendingIntent 创建者都必须是当前用户。 */
+    internal fun userReason(noticeIsCurrentUser: Boolean, creatorIsCurrentUser: Boolean): String? =
+        when {
+            !noticeIsCurrentUser -> "notice-user-mismatch"
+            !creatorIsCurrentUser -> "creator-user-mismatch"
+            else -> null
+        }
+
     /**
-     * Z-Flow 侧的“就绪”门：总开关 + 名单（保留 Z-Flow 语义），再加与上游相同的
-     * 亮屏/未锁屏门——锁屏通知点击必须走原生认证流程。
+     * 回执处置：对齐上游 openNotification 的 ResultReceiver。
+     * HANDLED/SUPERSEDED 收手；确认未派发（REJECTED/UNAVAILABLE）补发原生；
+     * 已派发后失败只提示（上游此时 moveTaskToFront(taskId)，Z-Flow 回执
+     * 不带 taskId，只能提示）；超时/未知不重发，防双开。
+     */
+    internal fun fallbackAction(result: OpenResult): String = when (result) {
+        OpenResult.HANDLED, OpenResult.SUPERSEDED -> "none"
+        OpenResult.REJECTED, OpenResult.UNAVAILABLE -> "native"
+        OpenResult.FAILED_AFTER_DISPATCH -> "toast"
+        OpenResult.SUBMITTED, OpenResult.TIMED_OUT,
+        OpenResult.CANCELLED, OpenResult.UNKNOWN -> "log"
+    }
+
+    /** 一次就绪门采样的全部事实，判定与日志共用，避免日志与判定各读一遍对不上。 */
+    private class ReadyState(
+        val reason: String?,
+        val switchState: Boolean?,
+        val listState: Boolean?,
+        val hostReady: Boolean,
+        val backendState: String,
+    )
+
+    /**
+     * 就绪门采样：宿主/后端状态经 Engine 门面读 SystemUiHost.live
+     * （上游 NotificationWindow 直接读 host），开关/名单读缓存。
      * 开关与名单两份缓存**都**读一遍再判定：任一冷缓存都会触发后台刷新，
      * 不能像以前那样开关冷就短路返回、名单永远等到下一次点击才开始预热。
-     * @return null 表示就绪，否则走原生的原因。
      */
-    private fun readyReason(context: Context, packageName: String): String? {
+    private fun readyState(context: Context, packageName: String): ReadyState {
         BroadcastAuth.prewarm(context)
+        val hostReady = Engine.notificationHostReady()
+        val backendReady = Engine.notificationBackendReady()
         val switchState = RemoteSettings.notificationFreeformState(context)
         val listState = RemoteSettings.notificationEnabledState(context, packageName)
         val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive
@@ -200,12 +255,30 @@ object HookNotificationAction {
         } else {
             null
         }
-        return readyReason(switchState, listState, interactive, keyguardLocked)
+        return ReadyState(
+            reason = readyReason(
+                hostReady, backendReady, switchState, listState, interactive, keyguardLocked,
+            ),
+            switchState = switchState,
+            listState = listState,
+            hostReady = hostReady,
+            backendState = Engine.notificationBackendState(),
+        )
     }
 
     /** 判定结果：[click] 非空表示改道小窗；否则 [reason] 说明为什么走原生。 */
-    private class Decision(val click: Click?, val reason: String)
+    private class Decision(
+        val click: Click?,
+        val reason: String,
+        val foreground: String? = null,
+        val ready: ReadyState? = null,
+    )
 
+    /**
+     * 资格判定，顺序与上游 eligible 一致：先就绪门，再 contentLaunch、
+     * 当前用户、前台在后台、创建者当前用户、排除包。白名单/总开关在
+     * 就绪门内（上游配置开关的位置），是唯一保留的资格差异。
+     */
     private fun eligible(
         context: Context,
         notice: StatusBarNotification?,
@@ -213,8 +286,10 @@ object HookNotificationAction {
     ): Decision {
         if (notice == null || pending == null) return Decision(null, "missing-notice-or-pending")
         val packageName = notice.packageName
-        if (packageName in EXCLUDED_PACKAGES) return Decision(null, "excluded-package")
-        val notification = notice.notification ?: return Decision(null, "missing-notification")
+        val ready = readyState(context, packageName)
+        ready.reason?.let { return Decision(null, it, ready = ready) }
+        val notification = notice.notification
+            ?: return Decision(null, "missing-notification", ready = ready)
         if (!contentLaunch(
                 flags = notification.flags,
                 category = notification.category,
@@ -222,56 +297,36 @@ object HookNotificationAction {
                 pendingIsActivity = pending.isActivity,
                 pendingIsContentIntent = pending == notification.contentIntent,
             )
-        ) return Decision(null, "not-content-launch")
-        // PendingIntent 必须由通知所属用户创建。上游只接管当前用户
-        // （notice.user == myUserHandle）；Z-Flow 下游按 userId 打开，
-        // 保留工作资料/多用户支持，故这里只要求创建者与通知用户一致。
-        if (pending.creatorUserHandle != notice.user) {
-            return Decision(null, "creator-user-mismatch")
+        ) return Decision(null, "not-content-launch", ready = ready)
+        val myUser = Process.myUserHandle()
+        if (myUser != notice.user) {
+            return Decision(null, "notice-user-mismatch", ready = ready)
         }
-        readyReason(context, packageName)?.let { return Decision(null, it) }
-        if (!backgroundTarget(packageName, foregroundPackage(context))) {
-            return Decision(null, "foreground-or-unknown")
+        // 前台检测走上游原样实现（SystemUiHost.notificationForegroundPackage，
+        // 只跳过自家 active/pinned 小窗任务），不再用 windowingMode 反射自创判定。
+        val foreground = Engine.notificationForegroundPackage()
+        foregroundReason(packageName, foreground)?.let {
+            return Decision(null, it, foreground = foreground, ready = ready)
         }
-        return Decision(Click(notice, pending), "eligible")
+        if (myUser != pending.creatorUserHandle) {
+            return Decision(null, "creator-user-mismatch", foreground = foreground, ready = ready)
+        }
+        if (packageName in EXCLUDED_PACKAGES) {
+            return Decision(null, "excluded-package", foreground = foreground, ready = ready)
+        }
+        return Decision(Click(notice, pending), "eligible", foreground = foreground, ready = ready)
     }
 
-    /** 每次点击一行判定日志：改道/原生 + 原因。真机排查先看这行（见类注释）。 */
+    /** 每次点击一行判定日志：改道/原生 + 原因 + 前台与名单/开关/宿主实际值。 */
     private fun logDecision(packageName: String?, decision: Decision) {
+        val ready = decision.ready
         XLog.i(
             "$TAG click pkg=$packageName decision=" +
-                if (decision.click != null) "freeform" else "native reason=${decision.reason}"
+                (if (decision.click != null) "freeform" else "native reason=${decision.reason}") +
+                " foreground=${decision.foreground} switch=${ready?.switchState}" +
+                " list=${ready?.listState} host=${ready?.hostReady} backend=${ready?.backendState}"
         )
     }
-
-    /**
-     * 当前全屏前台应用包名。SystemUI 身份下 getRunningTasks 返回真实任务栈；
-     * 跳过小窗/画中画任务（上游按自家 active/pinned taskId 跳过，Z-Flow Hook
-     * 拿不到引擎的任务 id，改按 windowingMode 跳过 freeform/pinned，
-     * 效果同为“只看小窗后面的全屏应用”）。读不到返回 null → 不改道。
-     */
-    @Suppress("DEPRECATION")
-    private fun foregroundPackage(context: Context): String? = runCatching {
-        val activityManager = context.getSystemService(ActivityManager::class.java)
-            ?: return null
-        for (task in activityManager.getRunningTasks(3)) {
-            val top = task.topActivity ?: continue
-            if (isFloatingTask(task)) continue
-            return top.packageName
-        }
-        null
-    }.getOrNull()
-
-    private fun isFloatingTask(task: ActivityManager.RunningTaskInfo): Boolean = runCatching {
-        // RunningTaskInfo.configuration 是隐藏字段，SDK stub 里没有，反射读取
-        val configuration = task.javaClass.getField("configuration").get(task) ?: return false
-        val windowConfiguration = configuration.javaClass
-            .getField("windowConfiguration").get(configuration) ?: return false
-        val mode = windowConfiguration.javaClass
-            .getMethod("getWindowingMode").invoke(windowConfiguration) as? Int ?: return false
-        // WindowConfiguration.WINDOWING_MODE_PINNED=2 / WINDOWING_MODE_FREEFORM=5（隐藏常量）
-        mode == 2 || mode == 5
-    }.getOrDefault(false)
 
     /**
      * SystemUI 进程的 Application。先走经典 API 的 AndroidAppHelper，
@@ -521,13 +576,14 @@ object HookNotificationAction {
                     val owner = param.thisObject ?: return
                     var handoff = false
                     var context: Context? = null
+                    var fill: Intent? = null
                     var handoffReason = "unknown"
+                    var foreground: String? = null
                     try {
                         context = hostContext()
                         // 与上游一致的二次核对：仍就绪、默认显示器、前台未变、
                         // 且发送的正是 runner 里判定过的那条通知与 PendingIntent。
-                        // fill-in Intent（startFill）Z-Flow 广播通道无对应字段，
-                        // 与旧按钮方案一样不透传（下游 prepareNotification 的 fill 恒为 null）。
+                        // fill-in Intent 一并捕获透传（上游 startFill → launchFillIn）。
                         handoffReason = when {
                             context == null -> "no-host-context"
                             target.startDisplay.getInt(owner) != Display.DEFAULT_DISPLAY ->
@@ -536,16 +592,15 @@ object HookNotificationAction {
                                 "pending-mismatch"
                             selected.notice != target.sbn.get(target.startEntry.get(owner)) ->
                                 "notice-mismatch"
-                            else -> readyReason(context, selected.notice.packageName)
-                                ?: if (backgroundTarget(
-                                        selected.notice.packageName,
-                                        foregroundPackage(context),
-                                    )
-                                ) {
-                                    handoff = true
-                                    "eligible"
-                                } else {
-                                    "foreground-or-unknown"
+                            else -> readyState(context, selected.notice.packageName).reason
+                                ?: run {
+                                    foreground = Engine.notificationForegroundPackage()
+                                    foregroundReason(selected.notice.packageName, foreground)
+                                        ?: run {
+                                            fill = target.startFill.get(owner) as? Intent
+                                            handoff = true
+                                            "eligible"
+                                        }
                                 }
                         }
                     } catch (error: Exception) {
@@ -555,13 +610,14 @@ object HookNotificationAction {
                     if (!handoff || context == null) {
                         XLog.i(
                             "$TAG click pkg=${selected.notice.packageName} " +
-                                "decision=native reason=handoff-$handoffReason"
+                                "decision=native reason=handoff-$handoffReason foreground=$foreground"
                         )
                         return
                     }
-                    // 广播同步发送失败（鉴权/组件不可用）说明尚未派发，退回原生发送；
-                    // 发送成功后下游无同步回执，不再补发，避免双开。
-                    if (launchFreeform(context, selected)) {
+                    // 广播同步发送失败说明尚未派发，退回原生发送；发送成功后
+                    // 等回执：确认未派发时补发原生（见 launchFreeform），
+                    // 与上游 openNotification 的 ResultReceiver 处置一致。
+                    if (launchFreeform(context, selected, fill)) {
                         param.result = 0
                     }
                 }
@@ -690,7 +746,7 @@ object HookNotificationAction {
                         XLog.e("$TAG notification send pre-check failed", error)
                     }
                     if (selected == null || context == null) return
-                    if (launchFreeform(context, selected)) {
+                    if (launchFreeform(context, selected, param.args.getOrNull(1) as? Intent)) {
                         param.result = 0
                     }
                 }
@@ -708,36 +764,33 @@ object HookNotificationAction {
         }
     }
 
-    // ==================== 派发 ====================
+    // ==================== 派发（上游 openNotification + Wire.openNotification） ====================
 
     /**
-     * 经既有广播通道打开小窗，带原 content PendingIntent 保留通知着陆页。
+     * 经广播通道打开小窗，带原 content PendingIntent 与 fill-in 保留着陆页，
+     * 并带回执通道等下游结果——与上游 openNotification 同构：上游直接
+     * Wire.openNotification 到 system_server 引擎，Z-Flow 多一跳本应用进程
+     * （黑名单裁决/请求队列），回执语义一致。
+     * 不再像旧版先查 getLaunchIntentForPackage：上游只校验包名与
+     * PendingIntent 是 Activity，落点解析交给下游，解析失败回 REJECTED
+     * 再补发原生，不在 Hook 里多一道会误杀的 PM 查询。
      * @return 广播是否已同步发出；false 时调用方不吞原生发送，退回全屏打开。
      */
-    private fun launchFreeform(context: Context, click: Click): Boolean {
+    private fun launchFreeform(context: Context, click: Click, fill: Intent?): Boolean {
         val packageName = click.notice.packageName
         return runCatching {
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
-                ?: return false
-            val component = launchIntent.component ?: return false
-            if (component.packageName != packageName) return false
-
-            // 走广播：本 Hook 运行在 SystemUI 进程，不能直接 startService
-            // 本应用的内部组件（exported=false）。统一用 StartFreeformReceiver.newIntent
-            // 构造并带内部来源标记，否则接收端会按伪造请求丢弃。
+            // 上游 openNotification 先收起等待态/面板；Z-Flow 宿主只有等待态。
+            Engine.notificationOpenStarted()
             val intent = StartFreeformReceiver.newIntent(
                 context = context,
-                packageName = component.packageName,
-                activityName = component.className,
-                // 必须带上通知所属用户：工作资料 / 多用户下否则会按 userId=0 处理，
-                // 既可能拉起错误用户的应用，也会用错黑名单键。
+                packageName = packageName,
                 userId = click.notice.userId,
                 miniMode = false,
                 source = StartFreeformReceiver.SOURCE_NOTIFICATION,
             ).apply {
-                putExtra(Intent.EXTRA_COMPONENT_NAME, component)
-                putExtra(Intent.EXTRA_INTENT, launchIntent)
                 putExtra(StartFreeformReceiver.EXTRA_PENDING_INTENT, click.pending)
+                if (fill != null) putExtra(StartFreeformReceiver.EXTRA_FILL_IN, Intent(fill))
+                putExtra(StartFreeformReceiver.EXTRA_REPLY, replyReceiver(context, click, fill))
             }
             context.sendBroadcast(intent)
             XLog.i("$TAG notification click -> freeform pkg=$packageName user=${click.notice.userId}")
@@ -746,5 +799,48 @@ object HookNotificationAction {
             XLog.e("$TAG launchFreeform failed: pkg=$packageName", it)
         }.getOrDefault(false)
     }
+
+    /**
+     * 下游回执处置，逐项对齐上游 openNotification 的 ResultReceiver：
+     * 已处理/被替代收手；确认未派发补发原生 PendingIntent（带 fill 与
+     * 后台启动许可）；已派发后失败提示用户（上游此时 moveTaskToFront，
+     * Z-Flow 回执不带 taskId，见类注释保留差异）；超时/未知不重发防双开。
+     * 只处置一次，迟到/重复回执忽略。
+     */
+    private fun replyReceiver(context: Context, click: Click, fill: Intent?): ResultReceiver =
+        object : ResultReceiver(Handler(Looper.getMainLooper())) {
+            private var completed = false
+
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                if (completed) return
+                completed = true
+                val result = runCatching {
+                    OpenResult.valueOf(
+                        resultData?.getString(StartFreeformReceiver.EXTRA_RESULT).orEmpty()
+                    )
+                }.getOrDefault(OpenResult.UNKNOWN)
+                XLog.i(
+                    "$TAG click pkg=${click.notice.packageName} reply=$result " +
+                        "action=${fallbackAction(result)}"
+                )
+                when (fallbackAction(result)) {
+                    "native" -> try {
+                        val options = ActivityOptions.makeBasic()
+                        options.setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                        )
+                        click.pending.send(context, 0, fill, null, null, null, options.toBundle())
+                    } catch (error: Exception) {
+                        XLog.e("$TAG notification native fallback failed", error)
+                        Toast.makeText(context, "通知页面打开失败，请从应用内查看", Toast.LENGTH_LONG)
+                            .show()
+                    }
+                    "toast" -> Toast.makeText(
+                        context, "通知页面打开失败，请从应用内查看", Toast.LENGTH_LONG,
+                    ).show()
+                    else -> Unit
+                }
+            }
+        }
 
 }

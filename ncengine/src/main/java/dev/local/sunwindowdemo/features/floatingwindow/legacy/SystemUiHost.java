@@ -27,6 +27,41 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     static volatile SystemUiHost live;
     private boolean settingsReady;
     boolean ready(){return settingsReady&&!cleaned;}
+    /**
+     * 通知点击改道的后端就绪判定，对齐上游 notificationWindowReady 的
+     * backendReady && state!="recovery"：上游 backendReady 在收到第一帧前为
+     * false、conflict 时为 false；Z-Flow 引擎状态只有 idle/active/recovery，
+     * 空串表示还没收到帧，同样视为未就绪（走原生，不吞点击）。
+     */
+    boolean notificationBackendReady(){
+        return "idle".equals(backendState)||"active".equals(backendState);
+    }
+    String notificationBackendState(){return backendState;}
+    /**
+     * 当前全屏前台应用包名，逐行移植上游 SystemUiHost.notificationForegroundPackage：
+     * getRunningTasks(3)，只跳过自家小窗任务，返回第一个 topActivity 包名，
+     * 异常/空返回 null。唯一适配：Z-Flow 允许多个迷你窗并存，跳过集合是
+     * activeTask + 全部 pinnedTasks（上游只有一个 pinnedTask）。
+     * 不要改回按 windowingMode 反射跳过所有 freeform/pinned 任务的自创判定：
+     * 那会把别人的画中画/自由窗也跳过、甚至三条全跳过返回 null，
+     * 与上游在同一现场给出不同前台结论（真机 foreground-or-unknown）。
+     */
+    String notificationForegroundPackage(){
+        try{
+            // A normal window and a mini window can both sit above the fullscreen app.
+            var tasks=getSystemService(android.app.ActivityManager.class).getRunningTasks(3);
+            if(tasks.isEmpty())return null;
+            // Skip floating window tasks to get the real fullscreen foreground app
+            for(var task:tasks){
+                if(task.topActivity==null)continue;
+                if(task.taskId>0&&(task.taskId==activeTask||pinnedTasks.contains(task.taskId)))continue;
+                return task.topActivity.getPackageName();
+            }
+            return null;
+        }catch(RuntimeException unavailable){return null;}
+    }
+    /** 通知改道派发前收起等待态，对齐上游 openNotification 的 cancelOpenWait。 */
+    void notificationOpenStarted(){main.post(this::cancelOpenWait);}
     private final java.util.concurrent.ExecutorService settingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     private SystemUiHost(Context c){super(c);}
     // The target framework defines TYPE_STATUS_BAR_SUB_PANEL (2017); the public SDK IntDef omits it.

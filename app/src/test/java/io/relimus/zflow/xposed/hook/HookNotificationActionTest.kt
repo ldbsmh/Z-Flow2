@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import io.relimus.zflow.contracts.OpenResult
 import org.junit.Test
 
 /**
@@ -55,28 +56,67 @@ class HookNotificationActionTest {
     }
 
     /**
-     * 冷缓存与确实关闭必须分开报：SystemUI 冷启动后开关/名单未预热时
-     * 点击走原生是暂时的（预热后恢复），日志里要能一眼区分。
+     * 就绪门构成对齐上游 notificationWindowReady：宿主/后端未就绪、
+     * 冷缓存与确实关闭/不在名单、息屏与锁屏必须分开报，日志里一眼定位。
      */
-    @Test fun coldCacheIsReportedSeparatelyFromDisabled() {
+    @Test fun readyGateReportsEachNativeReasonSeparately() {
         fun ready(
-            switchState: Boolean?,
-            listState: Boolean?,
-            interactive: Boolean?,
-            keyguardLocked: Boolean?,
+            hostReady: Boolean = true,
+            backendReady: Boolean = true,
+            switchState: Boolean? = true,
+            listState: Boolean? = true,
+            interactive: Boolean? = true,
+            keyguardLocked: Boolean? = false,
         ): String? = HookNotificationAction.readyReason(
-            switchState, listState, interactive, keyguardLocked,
+            hostReady, backendReady, switchState, listState, interactive, keyguardLocked,
         )
-        assertNull(ready(true, true, true, false))
-        assertEquals("switch-cold", ready(null, true, true, false))
-        assertEquals("switch-off", ready(false, true, true, false))
-        assertEquals("list-cold", ready(true, null, true, false))
-        assertEquals("not-in-list", ready(true, false, true, false))
-        assertEquals("screen-off", ready(true, true, false, null))
-        assertEquals("keyguard-locked", ready(true, true, true, true))
+        assertNull(ready())
+        assertEquals("host-not-ready", ready(hostReady = false))
+        assertEquals("backend-not-ready", ready(backendReady = false))
+        assertEquals("switch-cold", ready(switchState = null))
+        assertEquals("switch-off", ready(switchState = false))
+        assertEquals("list-cold", ready(listState = null))
+        assertEquals("not-in-list", ready(listState = false))
+        assertEquals("screen-off", ready(interactive = false, keyguardLocked = null))
+        assertEquals("keyguard-locked", ready(keyguardLocked = true))
         // 开关冷时名单状态照样已读（判定不短路、两份缓存都预热），
         // 原因只报排在前面的开关冷。
-        assertEquals("switch-cold", ready(null, null, true, false))
+        assertEquals("switch-cold", ready(switchState = null, listState = null))
+    }
+
+    /** 前台相同与前台未知是两种现场，日志 reason 必须分开（真机曾无法区分）。 */
+    @Test fun foregroundSameAndUnknownAreReportedSeparately() {
+        assertNull(HookNotificationAction.foregroundReason("example.chat", "example.browser"))
+        assertEquals(
+            "foreground-same",
+            HookNotificationAction.foregroundReason("example.chat", "example.chat"),
+        )
+        assertEquals(
+            "foreground-unknown",
+            HookNotificationAction.foregroundReason("example.chat", null),
+        )
+    }
+
+    /** 上游只接管当前用户：通知用户与创建者任一不是当前用户都走原生。 */
+    @Test fun onlyCurrentUserNotificationsAreEligible() {
+        assertNull(HookNotificationAction.userReason(true, true))
+        assertEquals("notice-user-mismatch", HookNotificationAction.userReason(false, true))
+        assertEquals("creator-user-mismatch", HookNotificationAction.userReason(true, false))
+        assertEquals("notice-user-mismatch", HookNotificationAction.userReason(false, false))
+    }
+
+    /**
+     * 回执处置对齐上游：已处理/被替代收手，确认未派发补发原生，
+     * 已派发后失败只提示，超时/未知不重发防双开。
+     */
+    @Test fun replyFallbackMatchesUpstreamDisposition() {
+        assertEquals("none", HookNotificationAction.fallbackAction(OpenResult.HANDLED))
+        assertEquals("none", HookNotificationAction.fallbackAction(OpenResult.SUPERSEDED))
+        assertEquals("native", HookNotificationAction.fallbackAction(OpenResult.REJECTED))
+        assertEquals("native", HookNotificationAction.fallbackAction(OpenResult.UNAVAILABLE))
+        assertEquals("toast", HookNotificationAction.fallbackAction(OpenResult.FAILED_AFTER_DISPATCH))
+        assertEquals("log", HookNotificationAction.fallbackAction(OpenResult.TIMED_OUT))
+        assertEquals("log", HookNotificationAction.fallbackAction(OpenResult.UNKNOWN))
     }
 
     // ---- 兜底扫描的假合成 lambda：字段名故意与上游布局不同 ----

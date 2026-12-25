@@ -85,6 +85,32 @@ public final class Engine implements WindowBackend {
         synchronized(waiting){closed=true;handles=new ArrayList<>(waiting);}
         notifications.clear();handles.forEach(OpenHandle::close);
     }
+    /**
+     * 通知点击改道在 SystemUI 宿主进程内读取的宿主状态，对齐上游
+     * NotificationWindow 直接读 SystemUiHost.live 的做法。app 侧只能经
+     * Engine 门面访问（架构边界），实现都在 SystemUiHost。
+     * 宿主未启动时一律未就绪/未知，调用方走原生，不吞点击。
+     */
+    public static boolean notificationHostReady(){
+        SystemUiHost host=SystemUiHost.live;
+        return host!=null&&host.ready();
+    }
+    public static boolean notificationBackendReady(){
+        SystemUiHost host=SystemUiHost.live;
+        return host!=null&&host.notificationBackendReady();
+    }
+    public static String notificationBackendState(){
+        SystemUiHost host=SystemUiHost.live;
+        return host==null?"no-host":host.notificationBackendState();
+    }
+    public static String notificationForegroundPackage(){
+        SystemUiHost host=SystemUiHost.live;
+        return host==null?null:host.notificationForegroundPackage();
+    }
+    public static void notificationOpenStarted(){
+        SystemUiHost host=SystemUiHost.live;
+        if(host!=null)host.notificationOpenStarted();
+    }
     public static void notifySettingsChanged(Context context){
         context.sendBroadcast(new Intent(ConfigProvider.CHANGED).setPackage("com.android.systemui"),
             null,android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
