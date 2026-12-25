@@ -168,6 +168,49 @@ object HookNotificationAction {
             Notification.CATEGORY_CALL != category && Notification.CATEGORY_ALARM != category
 
     /**
+     * contentLaunch 五个子条件的实际值，进判定日志。真机只报
+     * not-content-launch 分不清是哪条挂的（2026-12-26 起点读书现场：
+     * 开关/名单/宿主/后端全过、桌面在前台，仍被这一门拦下），
+     * detail 一行即可定位：广播型 contentIntent 是
+     * isActivity=false,isContent=true,contentIsActivity=false；
+     * 点击 pending 被 ROM 包装/蹦床替换是 isActivity=true,isContent=false；
+     * 分组摘要看 flags 的 0x200 位。
+     */
+    internal fun contentLaunchDetail(
+        flags: Int,
+        category: String?,
+        hasFullScreenIntent: Boolean,
+        pendingIsActivity: Boolean,
+        pendingIsContentIntent: Boolean,
+        contentIntentIsActivity: Boolean?,
+    ): String =
+        "isActivity=$pendingIsActivity,isContent=$pendingIsContentIntent," +
+            "contentIsActivity=$contentIntentIsActivity," +
+            "flags=0x${flags.toString(16)},category=$category,fullScreen=$hasFullScreenIntent"
+
+    /**
+     * sender 阶段二次核对的纯判定，与上游 sender intercept 一致：
+     * 只核显示器、pending/notice 身份、就绪门与前台，**不重跑
+     * contentLaunch**——sender 的 pending 可能已被 starter 包装，
+     * 在这里重跑完整 eligible 会把 runner 已通过的点击误杀。
+     * @return null 表示可交接改道，否则是 handoff- 后的原因。
+     */
+    internal fun senderHandoffReason(
+        displayIsDefault: Boolean,
+        pendingMatches: Boolean,
+        noticeMatches: Boolean,
+        readyReason: String?,
+        foregroundReason: String?,
+    ): String? = when {
+        !displayIsDefault -> "non-default-display"
+        !pendingMatches -> "pending-mismatch"
+        !noticeMatches -> "notice-mismatch"
+        readyReason != null -> readyReason
+        foregroundReason != null -> foregroundReason
+        else -> null
+    }
+
+    /**
      * 通知应用已是前台全屏应用时不改道（原生深链）；前台未知同样不改道。
      * 按 (包名,userId) 二元比较：分身 QQ 在前台时主 QQ 在后台，允许改道；
      * 同包但前台 userId 读不到（-1）时分不清是分身还是本人，不改道。
@@ -292,6 +335,7 @@ object HookNotificationAction {
         val foreground: String? = null,
         val foregroundUserId: Int? = null,
         val ready: ReadyState? = null,
+        val detail: String? = null,
     )
 
     /**
@@ -310,6 +354,16 @@ object HookNotificationAction {
         ready.reason?.let { return Decision(null, it, ready = ready) }
         val notification = notice.notification
             ?: return Decision(null, "missing-notification", ready = ready)
+        // 与上游 contentLaunch 逐字等价：pending.equals(contentIntent)
+        // （Kotlin == 即 equals，PendingIntent 按目标记录判等）。
+        val detail = contentLaunchDetail(
+            flags = notification.flags,
+            category = notification.category,
+            hasFullScreenIntent = notification.fullScreenIntent != null,
+            pendingIsActivity = pending.isActivity,
+            pendingIsContentIntent = pending == notification.contentIntent,
+            contentIntentIsActivity = notification.contentIntent?.isActivity,
+        )
         if (!contentLaunch(
                 flags = notification.flags,
                 category = notification.category,
@@ -317,7 +371,7 @@ object HookNotificationAction {
                 pendingIsActivity = pending.isActivity,
                 pendingIsContentIntent = pending == notification.contentIntent,
             )
-        ) return Decision(null, "not-content-launch", ready = ready)
+        ) return Decision(null, "not-content-launch", ready = ready, detail = detail)
         // 前台检测走上游方法（SystemUiHost.notificationForeground，只跳过自家
         // active/pinned 小窗任务），但比较 (包名,userId) 二元组：分身在前台
         // 不拦主用户通知，反之亦然。
@@ -330,6 +384,7 @@ object HookNotificationAction {
                 foreground = foreground?.packageName,
                 foregroundUserId = foreground?.userId,
                 ready = ready,
+                detail = detail,
             )
         }
         // UserHandle.hashCode() == userId（隐藏 API getIdentifier 的等价取法，
@@ -340,6 +395,7 @@ object HookNotificationAction {
                 foreground = foreground?.packageName,
                 foregroundUserId = foreground?.userId,
                 ready = ready,
+                detail = detail,
             )
         }
         if (packageName in EXCLUDED_PACKAGES) {
@@ -348,6 +404,7 @@ object HookNotificationAction {
                 foreground = foreground?.packageName,
                 foregroundUserId = foreground?.userId,
                 ready = ready,
+                detail = detail,
             )
         }
         return Decision(
@@ -355,15 +412,17 @@ object HookNotificationAction {
             foreground = foreground?.packageName,
             foregroundUserId = foreground?.userId,
             ready = ready,
+            detail = detail,
         )
     }
 
-    /** 每次点击一行判定日志：改道/原生 + 原因 + 双 userId 与任务栈快照。 */
-    private fun logDecision(notice: StatusBarNotification?, decision: Decision) {
+    /** 每次点击一行判定日志：阶段 + 改道/原生 + 原因 + 子条件 detail + 双 userId 与任务栈快照。 */
+    private fun logDecision(notice: StatusBarNotification?, decision: Decision, stage: String) {
         val ready = decision.ready
         XLog.i(
-            "$TAG click pkg=${notice?.packageName} user=${notice?.userId} decision=" +
+            "$TAG click stage=$stage pkg=${notice?.packageName} user=${notice?.userId} decision=" +
                 (if (decision.click != null) "freeform" else "native reason=${decision.reason}") +
+                " detail=${decision.detail}" +
                 " foreground=${decision.foreground} foregroundUser=${decision.foregroundUserId}" +
                 " switch=${ready?.switchState} list=${ready?.listState}" +
                 " host=${ready?.hostReady} backend=${ready?.backendState}" +
@@ -393,6 +452,8 @@ object HookNotificationAction {
         val startFill: Field,
         val startDisplay: Field,
         val sbn: Field,
+        val runnerViaFallback: Boolean,
+        val senderViaFallback: Boolean,
     )
 
     private fun field(owner: Class<*>, name: String, type: Class<*>): Field {
@@ -410,6 +471,8 @@ object HookNotificationAction {
         val animate: Field?,
         val fill: Field?,
         val display: Field?,
+        /** true 表示上游精确布局探测失败、走类型组合兜底扫描选中的。 */
+        val viaFallback: Boolean = false,
     )
 
     /**
@@ -441,7 +504,7 @@ object HookNotificationAction {
                 if (run.returnType != Void.TYPE || Modifier.isStatic(run.modifiers)) {
                     return@mapNotNull null
                 }
-                AdapterFields(type, entryField, pendingField, animate, null, null)
+                AdapterFields(type, entryField, pendingField, animate, null, null, viaFallback = true)
             } else {
                 val fill = unique(Intent::class.java) ?: return@mapNotNull null
                 val display = unique(Int::class.javaPrimitiveType!!)
@@ -454,7 +517,7 @@ object HookNotificationAction {
                 ) {
                     return@mapNotNull null
                 }
-                AdapterFields(type, entryField, pendingField, null, fill, display)
+                AdapterFields(type, entryField, pendingField, null, fill, display, viaFallback = true)
             }
         }
         return matches.singleOrNull()?.also { adapter ->
@@ -557,6 +620,8 @@ object HookNotificationAction {
             startDisplay = sender.display!!,
             sbn = selectSbnField(entry)
                 ?: throw NoSuchFieldException("notification entry sbn field"),
+            runnerViaFallback = runner.viaFallback,
+            senderViaFallback = sender.viaFallback,
         )
     }
 
@@ -585,7 +650,7 @@ object HookNotificationAction {
                             )
                         }
                         selected = decision.click
-                        logDecision(notice, decision)
+                        logDecision(notice, decision, stage = "runner")
                         if (selected != null && owner != null) {
                             // 关掉原生转场动画：改道后没有全屏 Activity 承接动画。
                             animated = target.runAnimate.getBoolean(owner)
@@ -628,18 +693,26 @@ object HookNotificationAction {
                         // 与上游一致的二次核对：仍就绪、默认显示器、前台未变、
                         // 且发送的正是 runner 里判定过的那条通知与 PendingIntent。
                         // fill-in Intent 一并捕获透传（上游 startFill → launchFillIn）。
-                        handoffReason = when {
-                            context == null -> "no-host-context"
-                            target.startDisplay.getInt(owner) != Display.DEFAULT_DISPLAY ->
-                                "non-default-display"
-                            selected.pending != target.startPending.get(owner) ->
-                                "pending-mismatch"
-                            selected.notice != target.sbn.get(target.startEntry.get(owner)) ->
-                                "notice-mismatch"
-                            else -> readyState(
-                                context, selected.notice.packageName, selected.notice.userId,
-                            ).reason
-                                ?: run {
+                        // sender 不重跑 contentLaunch（见 senderHandoffReason）：
+                        // 身份核对通过后只复查就绪门与前台，与上游一致。
+                        handoffReason = if (context == null) {
+                            "no-host-context"
+                        } else {
+                            val displayIsDefault =
+                                target.startDisplay.getInt(owner) == Display.DEFAULT_DISPLAY
+                            val pendingMatches =
+                                selected.pending == target.startPending.get(owner)
+                            val noticeMatches =
+                                selected.notice == target.sbn.get(target.startEntry.get(owner))
+                            val identityReason = senderHandoffReason(
+                                displayIsDefault, pendingMatches, noticeMatches,
+                                readyReason = null, foregroundReason = null,
+                            )
+                            identityReason ?: run {
+                                val ready = readyState(
+                                    context, selected.notice.packageName, selected.notice.userId,
+                                ).reason
+                                val fgReason = if (ready == null) {
                                     val fg = Engine.notificationForeground()
                                     foreground = fg?.packageName
                                     foregroundUserId = fg?.userId
@@ -647,12 +720,21 @@ object HookNotificationAction {
                                         selected.notice.packageName, selected.notice.userId,
                                         foreground, foregroundUserId ?: -1,
                                     )
-                                        ?: run {
-                                            fill = target.startFill.get(owner) as? Intent
-                                            handoff = true
-                                            "eligible"
-                                        }
+                                } else {
+                                    null
                                 }
+                                senderHandoffReason(
+                                    displayIsDefault = true,
+                                    pendingMatches = true,
+                                    noticeMatches = true,
+                                    readyReason = ready,
+                                    foregroundReason = fgReason,
+                                ) ?: run {
+                                    fill = target.startFill.get(owner) as? Intent
+                                    handoff = true
+                                    "eligible"
+                                }
+                            }
                         }
                     } catch (error: Exception) {
                         handoffReason = "exception"
@@ -660,7 +742,7 @@ object HookNotificationAction {
                     }
                     if (!handoff || context == null) {
                         XLog.i(
-                            "$TAG click pkg=${selected.notice.packageName} " +
+                            "$TAG click stage=sender pkg=${selected.notice.packageName} " +
                                 "user=${selected.notice.userId} decision=native " +
                                 "reason=handoff-$handoffReason foreground=$foreground " +
                                 "foregroundUser=$foregroundUserId " +
@@ -699,7 +781,11 @@ object HookNotificationAction {
                 }
             }
             installation = scope
-            XLog.i("$TAG notification click hooks installed (primary)")
+            XLog.i(
+                "$TAG notification click hooks installed (primary) " +
+                    "runner=${if (target.runnerViaFallback) "fallback" else "exact"} " +
+                    "sender=${if (target.senderViaFallback) "fallback" else "exact"}"
+            )
             return true
         } catch (error: Throwable) {
             scope.close()
@@ -788,7 +874,7 @@ object HookNotificationAction {
                                 )
                             }
                             selected = decision.click
-                            logDecision(notice, decision)
+                            logDecision(notice, decision, stage = "lineage")
                         } else {
                             XLog.i(
                                 "$TAG click pkg=null decision=native " +
