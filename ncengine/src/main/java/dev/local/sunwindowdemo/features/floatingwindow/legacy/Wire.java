@@ -92,10 +92,13 @@ final class Wire {
         if(reply!=null)i.putExtra("openReply",reply);
         sendRequest(context,i);
     }
-    static void openNotification(Context context,String pkg,PendingIntent launch,Intent fill,ResultReceiver reply){
+    static void openNotification(Context context,String pkg,int userId,PendingIntent launch,Intent fill,ResultReceiver reply){
         if(!allowedPackage(pkg)||launch==null||!launch.isActivity())throw new IllegalArgumentException("notification activity");
         Intent request=new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OPEN")
             .putExtra("package",pkg).putExtra("taskId",-1).putExtra("token",token())
+            // 通知所属用户（分身/工作资料不是 0）：引擎 START 按它校验任务，
+            // 不带就会默认 0，分身通知在引擎侧被当成主用户任务拒绝。
+            .putExtra("userId",userId)
             .putExtra("hideRecents",new Config(context).hideRecents()).putExtra("shortcutLaunch",launch)
             .putExtra("shortcutUser",launch.getCreatorUserHandle()).putExtra("openReply",reply).putExtra("notificationLaunch",true);
         if(fill!=null)request.putExtra("launchFillIn",new Intent(fill));

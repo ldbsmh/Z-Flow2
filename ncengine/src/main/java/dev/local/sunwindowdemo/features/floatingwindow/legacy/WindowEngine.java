@@ -598,10 +598,20 @@ final class WindowEngine {
             if(waitForRecovery(request,()->open(request,attempt+1)))return;
             boolean shortcut=request.hasExtra("shortcutLaunch");
             android.app.PendingIntent shortcutLaunch=request.getParcelableExtra("shortcutLaunch",android.app.PendingIntent.class);
-            if(shortcut&&(shortcutLaunch==null||!shortcutLaunch.isActivity()||!android.os.Process.myUserHandle().equals(request.getParcelableExtra("shortcutUser",UserHandle.class))))
+            if(shortcut&&(shortcutLaunch==null||!shortcutLaunch.isActivity()))
                 throw new IllegalArgumentException("shortcut identity");
-            final int shortcutUser=shortcut?(Integer)a.call(request.getParcelableExtra("shortcutUser",UserHandle.class),"getIdentifier"):-1;
-            final int targetUser=request.getIntExtra("userId",0);
+            // 多用户/分身：创建者用户以 PendingIntent 本身为准（系统签发，
+            // 请求方伪造不了），不再要求等于当前用户；请求声明的 userId 与
+            // shortcutUser 只要带了就必须与创建者一致，对不上拒绝。
+            final int shortcutUser=shortcut?(Integer)a.call(shortcutLaunch.getCreatorUserHandle(),"getIdentifier"):-1;
+            final int targetUser=request.getIntExtra("userId",shortcut?shortcutUser:0);
+            if(shortcut){
+                UserHandle declared=request.getParcelableExtra("shortcutUser",UserHandle.class);
+                if(declared!=null&&(Integer)a.call(declared,"getIdentifier")!=shortcutUser)
+                    throw new IllegalArgumentException("shortcut identity");
+                if(targetUser!=shortcutUser)
+                    throw new IllegalArgumentException("shortcut user mismatch");
+            }
             requireTargetUserUnlocked(shortcut?shortcutUser:targetUser);
             if(shortcut){
                 // PendingIntent 的创建者必须是目标包本身或系统应用（如桌面

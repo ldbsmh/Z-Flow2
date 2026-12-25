@@ -37,28 +37,79 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         return "idle".equals(backendState)||"active".equals(backendState);
     }
     String notificationBackendState(){return backendState;}
+    /** 前台任务的 (包名,userId) 二元组；userId=-1 表示读不到。taskId/windowingMode 只进诊断日志。 */
+    record ForegroundApp(String pkg,int userId,int taskId,int windowingMode){}
+    private volatile String lastForegroundDiagnostics="fgTasks=[] active=-1 pinned=[]";
+    String notificationForegroundDiagnostics(){return lastForegroundDiagnostics;}
     /**
-     * 当前全屏前台应用包名，逐行移植上游 SystemUiHost.notificationForegroundPackage：
-     * getRunningTasks(3)，只跳过自家小窗任务，返回第一个 topActivity 包名，
-     * 异常/空返回 null。唯一适配：Z-Flow 允许多个迷你窗并存，跳过集合是
-     * activeTask + 全部 pinnedTasks（上游只有一个 pinnedTask）。
+     * 当前全屏前台应用，移植上游 SystemUiHost.notificationForegroundPackage：
+     * getRunningTasks(3)，只跳过自家小窗任务，返回第一个 topActivity，
+     * 异常/空返回 null。两处适配：Z-Flow 允许多个迷你窗并存，跳过集合是
+     * activeTask + 全部 pinnedTasks（上游只有一个 pinnedTask）；且按用户
+     * 要求做多用户/分身处理，返回 (包名,userId) 二元组——分身 QQ 在前台时
+     * 主 QQ 通知不能只比包名误判 foreground-same（真机 2026-12-25）。
      * 不要改回按 windowingMode 反射跳过所有 freeform/pinned 任务的自创判定：
-     * 那会把别人的画中画/自由窗也跳过、甚至三条全跳过返回 null，
-     * 与上游在同一现场给出不同前台结论（真机 foreground-or-unknown）。
+     * windowingMode 在这里只读进诊断日志，不参与判定。
      */
-    String notificationForegroundPackage(){
+    ForegroundApp notificationForeground(){
         try{
             // A normal window and a mini window can both sit above the fullscreen app.
             var tasks=getSystemService(android.app.ActivityManager.class).getRunningTasks(3);
-            if(tasks.isEmpty())return null;
-            // Skip floating window tasks to get the real fullscreen foreground app
+            StringBuilder diag=new StringBuilder("fgTasks=[");
+            ForegroundApp foreground=null;
             for(var task:tasks){
                 if(task.topActivity==null)continue;
-                if(task.taskId>0&&(task.taskId==activeTask||pinnedTasks.contains(task.taskId)))continue;
-                return task.topActivity.getPackageName();
+                String pkg=task.topActivity.getPackageName();
+                int userId=taskUserId(task);
+                int mode=taskWindowingMode(task);
+                if(diag.charAt(diag.length()-1)!='[')diag.append(',');
+                diag.append(pkg).append('#').append(task.taskId)
+                    .append("/u").append(userId).append("/m").append(mode);
+                if(foreground==null&&!(task.taskId>0&&(task.taskId==activeTask||pinnedTasks.contains(task.taskId))))
+                    foreground=new ForegroundApp(pkg,userId,task.taskId,mode);
             }
+            lastForegroundDiagnostics=diag.append("] active=").append(activeTask)
+                .append(" pinned=").append(pinnedTasks).toString();
+            return foreground;
+        }catch(RuntimeException unavailable){
+            lastForegroundDiagnostics="fgTasks=unavailable active="+activeTask+" pinned="+pinnedTasks;
             return null;
-        }catch(RuntimeException unavailable){return null;}
+        }
+    }
+    /** RunningTaskInfo 的 userId 是隐藏字段（公开 SDK TaskInfo 没有），反射读，读不到 -1。 */
+    private static int taskUserId(Object task){
+        for(String name:new String[]{"userId","mUserId"}){
+            try{
+                java.lang.reflect.Field field=findField(task.getClass(),name);
+                if(field!=null)return field.getInt(task);
+            }catch(Exception ignored){}
+        }
+        return -1;
+    }
+    /** 只读诊断：任务的 windowingMode（1=全屏 2=画中画 5=自由窗），读不到 -1，不参与判定。 */
+    private static int taskWindowingMode(Object task){
+        try{
+            java.lang.reflect.Field configuration=findField(task.getClass(),"configuration");
+            if(configuration==null)return -1;
+            Object config=configuration.get(task);
+            if(config==null)return -1;
+            java.lang.reflect.Field windowConfiguration=findField(config.getClass(),"windowConfiguration");
+            if(windowConfiguration==null)return -1;
+            Object wc=windowConfiguration.get(config);
+            if(wc==null)return -1;
+            Object mode=wc.getClass().getMethod("getWindowingMode").invoke(wc);
+            return mode instanceof Integer value?value:-1;
+        }catch(Exception ignored){return -1;}
+    }
+    private static java.lang.reflect.Field findField(Class<?> type,String name){
+        for(Class<?> current=type;current!=null;current=current.getSuperclass()){
+            try{
+                java.lang.reflect.Field field=current.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            }catch(NoSuchFieldException ignored){}
+        }
+        return null;
     }
     /** 通知改道派发前收起等待态，对齐上游 openNotification 的 cancelOpenWait。 */
     void notificationOpenStarted(){main.post(this::cancelOpenWait);}
@@ -129,18 +180,22 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         for(WindowControls c:minis.values())c.normalOcclusion(controls.contentOcclusion());
     }
     void controlsChanged(){main.post(()->{syncControlsOcclusion();publish(false);});}
-    /** 迷你窗帧列表：新协议是 pinnedFrames，旧引擎只发 pinnedFrame，两者都认。 */
-    private java.util.ArrayList<Intent> framesOf(Intent i){
-        java.util.ArrayList<Intent> frames="active".equals(backendState)
-            ?i.getParcelableArrayListExtra("pinnedFrames",Intent.class):null;
+    /**
+     * 迷你窗帧列表：新协议是 pinnedFrames，旧引擎只发 pinnedFrame，两者都认。
+     * 不按 backendState 门控：只有迷你窗、没有默认窗时引擎 state=idle，
+     * 但 fillVisibleFrames 照样把 pinnedFrames 发出来；旧代码 idle 时整份
+     * 丢弃，pinnedTasks 被清空，前台检测把自家迷你窗当全屏前台，
+     * 迷你窗控制条也被 retainMinis 收掉。引擎发什么就认什么。
+     */
+    static java.util.ArrayList<Intent> pinnedFramesOf(Intent i){
+        java.util.ArrayList<Intent> frames=i.getParcelableArrayListExtra("pinnedFrames",Intent.class);
         if(frames!=null)return frames;
         java.util.ArrayList<Intent> one=new java.util.ArrayList<>(1);
-        if("active".equals(backendState)){
-            Intent single=i.getParcelableExtra("pinnedFrame",Intent.class);
-            if(single!=null)one.add(single);
-        }
+        Intent single=i.getParcelableExtra("pinnedFrame",Intent.class);
+        if(single!=null)one.add(single);
         return one;
     }
+    private java.util.ArrayList<Intent> framesOf(Intent i){return pinnedFramesOf(i);}
     private boolean publishedImmersive;
     private int activeTask=-1;
     /** 所有挂着的迷你窗任务号，用于跳过浮动窗口找真正的前台应用。 */

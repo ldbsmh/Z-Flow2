@@ -49,10 +49,16 @@ class HookNotificationActionTest {
     }
 
     @Test fun foregroundNotificationsKeepNativeNavigation() {
-        assertFalse(HookNotificationAction.backgroundTarget("example.chat", "example.chat"))
-        assertTrue(HookNotificationAction.backgroundTarget("example.chat", "example.browser"))
-        assertFalse(HookNotificationAction.backgroundTarget("example.chat", null))
-        assertFalse(HookNotificationAction.backgroundTarget(null, "example.chat"))
+        // 同包同用户在前台：原生深链
+        assertFalse(HookNotificationAction.backgroundTarget("example.chat", 0, "example.chat", 0))
+        // 同包分身（另一 userId）在前台：通知应用在后台，允许改道
+        assertTrue(HookNotificationAction.backgroundTarget("example.chat", 0, "example.chat", 999))
+        assertTrue(HookNotificationAction.backgroundTarget("example.chat", 999, "example.chat", 0))
+        assertTrue(HookNotificationAction.backgroundTarget("example.chat", 0, "example.browser", 0))
+        // 前台未知 / 同包但前台 userId 读不到：不改道
+        assertFalse(HookNotificationAction.backgroundTarget("example.chat", 0, null, -1))
+        assertFalse(HookNotificationAction.backgroundTarget("example.chat", 0, "example.chat", -1))
+        assertFalse(HookNotificationAction.backgroundTarget(null, 0, "example.chat", 0))
     }
 
     /**
@@ -84,25 +90,39 @@ class HookNotificationActionTest {
         assertEquals("switch-cold", ready(switchState = null, listState = null))
     }
 
-    /** 前台相同与前台未知是两种现场，日志 reason 必须分开（真机曾无法区分）。 */
+    /** 前台相同/分身前台/前台未知是三种现场，日志 reason 必须分开。 */
     @Test fun foregroundSameAndUnknownAreReportedSeparately() {
-        assertNull(HookNotificationAction.foregroundReason("example.chat", "example.browser"))
+        assertNull(
+            HookNotificationAction.foregroundReason("example.chat", 0, "example.browser", 0),
+        )
+        // 分身 QQ 在前台、主 QQ 通知：可改道（真机 2026-12-25 现场）
+        assertNull(
+            HookNotificationAction.foregroundReason("example.chat", 0, "example.chat", 999),
+        )
         assertEquals(
             "foreground-same",
-            HookNotificationAction.foregroundReason("example.chat", "example.chat"),
+            HookNotificationAction.foregroundReason("example.chat", 0, "example.chat", 0),
+        )
+        assertEquals(
+            "foreground-same",
+            HookNotificationAction.foregroundReason("example.chat", 999, "example.chat", 999),
+        )
+        assertEquals(
+            "foreground-user-unknown",
+            HookNotificationAction.foregroundReason("example.chat", 0, "example.chat", -1),
         )
         assertEquals(
             "foreground-unknown",
-            HookNotificationAction.foregroundReason("example.chat", null),
+            HookNotificationAction.foregroundReason("example.chat", 0, null, -1),
         )
     }
 
-    /** 上游只接管当前用户：通知用户与创建者任一不是当前用户都走原生。 */
-    @Test fun onlyCurrentUserNotificationsAreEligible() {
-        assertNull(HookNotificationAction.userReason(true, true))
-        assertEquals("notice-user-mismatch", HookNotificationAction.userReason(false, true))
-        assertEquals("creator-user-mismatch", HookNotificationAction.userReason(true, false))
-        assertEquals("notice-user-mismatch", HookNotificationAction.userReason(false, false))
+    /** 多用户：notice 与 creator 同用户即可（含分身），不一致走原生。 */
+    @Test fun noticeAndCreatorMustShareUser() {
+        assertNull(HookNotificationAction.userReason(0, 0))
+        assertNull(HookNotificationAction.userReason(999, 999))
+        assertEquals("creator-user-mismatch", HookNotificationAction.userReason(0, 999))
+        assertEquals("creator-user-mismatch", HookNotificationAction.userReason(999, 0))
     }
 
     /**

@@ -94,7 +94,9 @@ class NotificationSettingsProvider : ContentProvider() {
                 }
                 // null = 查询失败（数据库不可用），必须与“用户没配置任何应用”（空数组）区分：
                 // 前者返回 denied，让 SystemUI 侧保持原状/重试，而不是把通知接管全部关掉。
-                val apps = DatabaseRepository(ctx).getAllNotificationPackageNames()
+                // 返回 `packageName|userId` 键而不是纯包名：分身/工作资料与主用户
+                // 同包不同人，白名单勾的是哪个用户就只接管哪个用户的通知。
+                val apps = DatabaseRepository(ctx).getAllNotificationKeysOrNull()
                     ?: return ProviderAccess.denied("database unavailable")
 
                 Bundle().apply {

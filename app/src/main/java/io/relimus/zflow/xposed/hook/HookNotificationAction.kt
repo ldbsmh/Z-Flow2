@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import android.os.Process
 import android.os.ResultReceiver
 import android.service.notification.StatusBarNotification
 import android.view.Display
@@ -45,10 +44,14 @@ import java.lang.reflect.Modifier
  * 下拉栏收起都仍走原生点击流程。任何一处对不上（类/字段/签名/资格/显示器）
  * 都不改道，原生点击原样执行。
  *
- * 判定与前台检测与上游逐项对齐（就绪门构成、contentLaunch、当前用户、
- * backgroundTarget、排除包、sender 二次核对），只保留两类差异：
+ * 判定与前台检测与上游逐项对齐（就绪门构成、contentLaunch、
+ * backgroundTarget、排除包、sender 二次核对），保留三类差异：
  * (a) 用户要求的通知白名单 + 总开关门（[RemoteSettings]，对应上游
- * config.enabled + notificationWindow 两个开关的位置）；
+ * config.enabled + notificationWindow 两个开关的位置），白名单按
+ * (包名,userId) 区分；
+ * (a2) 用户要求的多用户/分身处理（刻意偏离上游只接管当前用户）：
+ * 前台判定比 (包名,userId) 二元组，分身在前台不拦主用户通知；
+ * notice 与 PendingIntent 创建者同用户即可，下游按 notice 用户打开；
  * (b) 引擎交接：上游在 SystemUI 内直接 Wire.openNotification 到
  * system_server 引擎，Z-Flow 经 StartFreeformReceiver 广播到本应用进程
  * 再由 Engine 派发，中间多一层黑名单裁决与请求队列。fill-in Intent 与
@@ -164,10 +167,20 @@ object HookNotificationAction {
             flags and Notification.FLAG_GROUP_SUMMARY == 0 && !hasFullScreenIntent &&
             Notification.CATEGORY_CALL != category && Notification.CATEGORY_ALARM != category
 
-    /** 通知应用已是前台全屏应用时不改道（原生深链）；前台未知同样不改道。 */
-    internal fun backgroundTarget(notificationPackage: String?, foregroundPackage: String?): Boolean =
+    /**
+     * 通知应用已是前台全屏应用时不改道（原生深链）；前台未知同样不改道。
+     * 按 (包名,userId) 二元比较：分身 QQ 在前台时主 QQ 在后台，允许改道；
+     * 同包但前台 userId 读不到（-1）时分不清是分身还是本人，不改道。
+     */
+    internal fun backgroundTarget(
+        notificationPackage: String?,
+        notificationUserId: Int,
+        foregroundPackage: String?,
+        foregroundUserId: Int,
+    ): Boolean =
         notificationPackage != null && foregroundPackage != null &&
-            notificationPackage != foregroundPackage
+            (notificationPackage != foregroundPackage || foregroundUserId >= 0 &&
+                foregroundUserId != notificationUserId)
 
     /**
      * “就绪”门的纯判定：null 表示就绪，否则是走原生的原因（进诊断日志）。
@@ -197,21 +210,27 @@ object HookNotificationAction {
         else -> null
     }
 
-    /** 前台判定原因：null 表示通知应用在后台可改道；与上游 backgroundTarget 同义但分开报。 */
-    internal fun foregroundReason(notificationPackage: String?, foregroundPackage: String?): String? =
-        when {
-            foregroundPackage == null -> "foreground-unknown"
-            foregroundPackage == notificationPackage -> "foreground-same"
-            else -> null
-        }
+    /** 前台判定原因：null 表示通知应用在后台可改道；同包分身前台不算 foreground-same。 */
+    internal fun foregroundReason(
+        notificationPackage: String?,
+        notificationUserId: Int,
+        foregroundPackage: String?,
+        foregroundUserId: Int,
+    ): String? = when {
+        foregroundPackage == null -> "foreground-unknown"
+        foregroundPackage != notificationPackage -> null
+        foregroundUserId < 0 -> "foreground-user-unknown"
+        foregroundUserId == notificationUserId -> "foreground-same"
+        else -> null
+    }
 
-    /** 用户判定原因：上游只接管当前用户，通知与 PendingIntent 创建者都必须是当前用户。 */
-    internal fun userReason(noticeIsCurrentUser: Boolean, creatorIsCurrentUser: Boolean): String? =
-        when {
-            !noticeIsCurrentUser -> "notice-user-mismatch"
-            !creatorIsCurrentUser -> "creator-user-mismatch"
-            else -> null
-        }
+    /**
+     * 用户判定原因：多用户/分身处理（用户要求，刻意偏离上游只接管当前用户）。
+     * 通知所属用户与 PendingIntent 创建者一致即可，下游按 notice 用户打开；
+     * 不一致说明通知与落点不是同一个人的应用，走原生。
+     */
+    internal fun userReason(noticeUserId: Int, creatorUserId: Int): String? =
+        if (noticeUserId == creatorUserId) null else "creator-user-mismatch"
 
     /**
      * 回执处置：对齐上游 openNotification 的 ResultReceiver。
@@ -242,12 +261,12 @@ object HookNotificationAction {
      * 开关与名单两份缓存**都**读一遍再判定：任一冷缓存都会触发后台刷新，
      * 不能像以前那样开关冷就短路返回、名单永远等到下一次点击才开始预热。
      */
-    private fun readyState(context: Context, packageName: String): ReadyState {
+    private fun readyState(context: Context, packageName: String, userId: Int): ReadyState {
         BroadcastAuth.prewarm(context)
         val hostReady = Engine.notificationHostReady()
         val backendReady = Engine.notificationBackendReady()
         val switchState = RemoteSettings.notificationFreeformState(context)
-        val listState = RemoteSettings.notificationEnabledState(context, packageName)
+        val listState = RemoteSettings.notificationEnabledState(context, packageName, userId)
         val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive
         // 与上游一致的短路：息屏时不问 Keyguard。
         val keyguardLocked = if (interactive == true) {
@@ -271,13 +290,14 @@ object HookNotificationAction {
         val click: Click?,
         val reason: String,
         val foreground: String? = null,
+        val foregroundUserId: Int? = null,
         val ready: ReadyState? = null,
     )
 
     /**
      * 资格判定，顺序与上游 eligible 一致：先就绪门，再 contentLaunch、
-     * 当前用户、前台在后台、创建者当前用户、排除包。白名单/总开关在
-     * 就绪门内（上游配置开关的位置），是唯一保留的资格差异。
+     * 前台在后台、创建者与通知同用户、排除包。白名单/总开关在就绪门内
+     * （上游配置开关的位置）；多用户判定是用户要求刻意偏离上游单用户语义。
      */
     private fun eligible(
         context: Context,
@@ -286,7 +306,7 @@ object HookNotificationAction {
     ): Decision {
         if (notice == null || pending == null) return Decision(null, "missing-notice-or-pending")
         val packageName = notice.packageName
-        val ready = readyState(context, packageName)
+        val ready = readyState(context, packageName, notice.userId)
         ready.reason?.let { return Decision(null, it, ready = ready) }
         val notification = notice.notification
             ?: return Decision(null, "missing-notification", ready = ready)
@@ -298,33 +318,56 @@ object HookNotificationAction {
                 pendingIsContentIntent = pending == notification.contentIntent,
             )
         ) return Decision(null, "not-content-launch", ready = ready)
-        val myUser = Process.myUserHandle()
-        if (myUser != notice.user) {
-            return Decision(null, "notice-user-mismatch", ready = ready)
+        // 前台检测走上游方法（SystemUiHost.notificationForeground，只跳过自家
+        // active/pinned 小窗任务），但比较 (包名,userId) 二元组：分身在前台
+        // 不拦主用户通知，反之亦然。
+        val foreground = Engine.notificationForeground()
+        foregroundReason(
+            packageName, notice.userId, foreground?.packageName, foreground?.userId ?: -1,
+        )?.let {
+            return Decision(
+                null, it,
+                foreground = foreground?.packageName,
+                foregroundUserId = foreground?.userId,
+                ready = ready,
+            )
         }
-        // 前台检测走上游原样实现（SystemUiHost.notificationForegroundPackage，
-        // 只跳过自家 active/pinned 小窗任务），不再用 windowingMode 反射自创判定。
-        val foreground = Engine.notificationForegroundPackage()
-        foregroundReason(packageName, foreground)?.let {
-            return Decision(null, it, foreground = foreground, ready = ready)
-        }
-        if (myUser != pending.creatorUserHandle) {
-            return Decision(null, "creator-user-mismatch", foreground = foreground, ready = ready)
+        // UserHandle.hashCode() == userId（隐藏 API getIdentifier 的等价取法，
+        // 与 FreeformRequestHandler 的 profile 匹配同一约定）。
+        userReason(notice.userId, pending.creatorUserHandle.hashCode())?.let {
+            return Decision(
+                null, it,
+                foreground = foreground?.packageName,
+                foregroundUserId = foreground?.userId,
+                ready = ready,
+            )
         }
         if (packageName in EXCLUDED_PACKAGES) {
-            return Decision(null, "excluded-package", foreground = foreground, ready = ready)
+            return Decision(
+                null, "excluded-package",
+                foreground = foreground?.packageName,
+                foregroundUserId = foreground?.userId,
+                ready = ready,
+            )
         }
-        return Decision(Click(notice, pending), "eligible", foreground = foreground, ready = ready)
+        return Decision(
+            Click(notice, pending), "eligible",
+            foreground = foreground?.packageName,
+            foregroundUserId = foreground?.userId,
+            ready = ready,
+        )
     }
 
-    /** 每次点击一行判定日志：改道/原生 + 原因 + 前台与名单/开关/宿主实际值。 */
-    private fun logDecision(packageName: String?, decision: Decision) {
+    /** 每次点击一行判定日志：改道/原生 + 原因 + 双 userId 与任务栈快照。 */
+    private fun logDecision(notice: StatusBarNotification?, decision: Decision) {
         val ready = decision.ready
         XLog.i(
-            "$TAG click pkg=$packageName decision=" +
+            "$TAG click pkg=${notice?.packageName} user=${notice?.userId} decision=" +
                 (if (decision.click != null) "freeform" else "native reason=${decision.reason}") +
-                " foreground=${decision.foreground} switch=${ready?.switchState}" +
-                " list=${ready?.listState} host=${ready?.hostReady} backend=${ready?.backendState}"
+                " foreground=${decision.foreground} foregroundUser=${decision.foregroundUserId}" +
+                " switch=${ready?.switchState} list=${ready?.listState}" +
+                " host=${ready?.hostReady} backend=${ready?.backendState}" +
+                " ${Engine.notificationForegroundDiagnostics()}"
         )
     }
 
@@ -542,7 +585,7 @@ object HookNotificationAction {
                             )
                         }
                         selected = decision.click
-                        logDecision(notice?.packageName, decision)
+                        logDecision(notice, decision)
                         if (selected != null && owner != null) {
                             // 关掉原生转场动画：改道后没有全屏 Activity 承接动画。
                             animated = target.runAnimate.getBoolean(owner)
@@ -579,6 +622,7 @@ object HookNotificationAction {
                     var fill: Intent? = null
                     var handoffReason = "unknown"
                     var foreground: String? = null
+                    var foregroundUserId: Int? = null
                     try {
                         context = hostContext()
                         // 与上游一致的二次核对：仍就绪、默认显示器、前台未变、
@@ -592,10 +636,17 @@ object HookNotificationAction {
                                 "pending-mismatch"
                             selected.notice != target.sbn.get(target.startEntry.get(owner)) ->
                                 "notice-mismatch"
-                            else -> readyState(context, selected.notice.packageName).reason
+                            else -> readyState(
+                                context, selected.notice.packageName, selected.notice.userId,
+                            ).reason
                                 ?: run {
-                                    foreground = Engine.notificationForegroundPackage()
-                                    foregroundReason(selected.notice.packageName, foreground)
+                                    val fg = Engine.notificationForeground()
+                                    foreground = fg?.packageName
+                                    foregroundUserId = fg?.userId
+                                    foregroundReason(
+                                        selected.notice.packageName, selected.notice.userId,
+                                        foreground, foregroundUserId ?: -1,
+                                    )
                                         ?: run {
                                             fill = target.startFill.get(owner) as? Intent
                                             handoff = true
@@ -610,7 +661,10 @@ object HookNotificationAction {
                     if (!handoff || context == null) {
                         XLog.i(
                             "$TAG click pkg=${selected.notice.packageName} " +
-                                "decision=native reason=handoff-$handoffReason foreground=$foreground"
+                                "user=${selected.notice.userId} decision=native " +
+                                "reason=handoff-$handoffReason foreground=$foreground " +
+                                "foregroundUser=$foregroundUserId " +
+                                Engine.notificationForegroundDiagnostics()
                         )
                         return
                     }
@@ -734,7 +788,7 @@ object HookNotificationAction {
                                 )
                             }
                             selected = decision.click
-                            logDecision(notice?.packageName, decision)
+                            logDecision(notice, decision)
                         } else {
                             XLog.i(
                                 "$TAG click pkg=null decision=native " +
