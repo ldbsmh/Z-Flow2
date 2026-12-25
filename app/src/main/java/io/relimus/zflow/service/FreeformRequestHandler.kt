@@ -56,8 +56,9 @@ object FreeformRequestHandler {
     private const val SOURCE_SIDEBAR = "sidebar"
 
     private val requestGate = RequestGate()
+    /** 通知落点凭据：content PendingIntent + 原生点击的 fill-in Intent（上游 launchFillIn 透传）。 */
     private val pendingNotifications = java.util.Collections.synchronizedMap(
-        java.util.IdentityHashMap<LaunchRequest, PendingIntent>()
+        java.util.IdentityHashMap<LaunchRequest, Pair<PendingIntent, Intent?>>()
     )
     @Volatile private var backend: NcWindowBackend? = null
 
@@ -112,7 +113,14 @@ object FreeformRequestHandler {
     /**
      * 广播入口：解析 → 排队 → 后台串行开窗。
      *
-     * @return false 表示被丢弃（已关闭、队列已满或重复请求），调用方只需记日志。
+     * @return 提交结果：[OpenResult.SUBMITTED] 表示已排队，最终结果经
+     * [onResult] 恰好回调一次（对齐上游 ResultReceiver 回执，通知点击据此
+     * 决定是否补发原生 PendingIntent）；其余结果表示未派发，[onResult]
+     * 不回调，调用方按返回值立即回执——重复请求报 [OpenResult.SUPERSEDED]
+     * （先行请求正在开窗，绝不能补发原生造成双开），已关闭/队列满报
+     * [OpenResult.UNAVAILABLE]，目标缺失报 [OpenResult.REJECTED]。
+     * [onComplete] 只管广播 goAsync 收尾，在排队任务执行完时调用，
+     * 不等后端最终回执（回执最长 15 秒，超过广播时限）。
      */
     fun enqueueFromBroadcast(
         context: Context,
@@ -123,17 +131,19 @@ object FreeformRequestHandler {
         miniMode: Boolean,
         pendingIntent: PendingIntent?,
         source: String,
-        onComplete: (() -> Unit)? = null
-    ): Boolean {
+        onComplete: (() -> Unit)? = null,
+        fillIn: Intent? = null,
+        onResult: ((OpenResult) -> Unit)? = null
+    ): OpenResult {
         if (closed) {
             XLog.w("$TAG [source=$source] handler closed, drop broadcast request")
-            return false
+            return OpenResult.UNAVAILABLE
         }
         val resolvedComponent = target.component ?: resolveLauncherComponent(context, packageName)
         val pkg = resolvedComponent?.packageName ?: packageName
         if (pkg.isNullOrBlank()) {
             XLog.w("$TAG [source=$source] broadcast: missing target package")
-            return false
+            return OpenResult.REJECTED
         }
 
         /*
@@ -149,7 +159,7 @@ object FreeformRequestHandler {
         val generation = requestGate.acquireToken(key, now, duplicateWindowMs)
         if (generation < 0) {
             XLog.w("$TAG [source=$source] duplicate request ignored $key")
-            return false
+            return OpenResult.SUPERSEDED
         }
 
         XLog.i(
@@ -164,8 +174,12 @@ object FreeformRequestHandler {
 
         return try {
             executor.execute {
+                // 最终结果恰好回调一次：同步结局在这里回调，异步结局由
+                // OpenHandle.whenComplete 回调（后端回执/15 秒超时）。
+                var asyncResult = false
+                var finalResult: OpenResult? = null
                 try {
-                    val result = if (closed) {
+                    finalResult = if (closed) {
                         // close() 后排队请求不再重建后端，明确以不可用收尾。
                         XLog.w("$TAG [source=$source] handler closed before execution, drop $key")
                         OpenResult.UNAVAILABLE
@@ -179,28 +193,50 @@ object FreeformRequestHandler {
                             taskId = taskId,
                             miniMode = miniMode,
                             source = source,
+                            fillIn = fillIn,
                         )
-                        if (request == null) OpenResult.REJECTED else dispatch(context, request)
+                        if (request == null) {
+                            OpenResult.REJECTED
+                        } else {
+                            val handle = open(context, request)
+                            val done = handle.result
+                            if (done != null) {
+                                done
+                            } else {
+                                asyncResult = true
+                                handle.whenComplete { result ->
+                                    if (!accepted(result)) {
+                                        XLog.w("$TAG [source=$source] $result for $resolvedComponent user=$userId")
+                                    }
+                                    onResult?.invoke(result)
+                                }
+                                null
+                            }
+                        }
                     }
-                    if (!accepted(result)) {
-                        XLog.w("$TAG [source=$source] $result for $resolvedComponent user=$userId")
+                    val settled = finalResult
+                    if (settled != null && !accepted(settled)) {
+                        XLog.w("$TAG [source=$source] $settled for $resolvedComponent user=$userId")
                     }
                 } catch (t: Throwable) {
+                    // 是否已派发无从确认：UNKNOWN 阻止调用方补发原生重发。
                     XLog.e("$TAG [source=$source] worker failed", t)
+                    if (!asyncResult) finalResult = OpenResult.UNKNOWN
                 } finally {
                     requestGate.complete(key, generation)
+                    if (!asyncResult) onResult?.invoke(finalResult ?: OpenResult.UNKNOWN)
                     onComplete?.invoke()
                 }
             }
-            true
+            OpenResult.SUBMITTED
         } catch (e: java.util.concurrent.RejectedExecutionException) {
             requestGate.complete(key, generation, retryable = true)
             XLog.w("$TAG [source=$source] queue full (${executor.queue.size}), drop $key")
-            false
+            OpenResult.UNAVAILABLE
         } catch (t: Throwable) {
             requestGate.complete(key, generation, retryable = true)
             XLog.e("$TAG [source=$source] enqueue failed", t)
-            false
+            OpenResult.UNAVAILABLE
         }
     }
 
@@ -366,6 +402,7 @@ object FreeformRequestHandler {
         taskId: Int,
         miniMode: Boolean,
         source: String,
+        fillIn: Intent? = null,
     ): LaunchRequest? {
         if (closed) {
             XLog.w("$TAG prepare: handler closed")
@@ -395,7 +432,7 @@ object FreeformRequestHandler {
         // 通知的启动凭据在派发前准备；Engine.submit 消费后即清空。
         if (pendingIntent != null) synchronized(pendingNotifications) {
             if (pendingNotifications.size >= MAX_PENDING) return null
-            pendingNotifications[request] = pendingIntent
+            pendingNotifications[request] = pendingIntent to fillIn
         }
         return request
     }
@@ -459,7 +496,7 @@ object FreeformRequestHandler {
                 }
                 if (notification != null) {
                     try {
-                        target.prepareNotification(request, notification, null)
+                        target.prepareNotification(request, notification.first, notification.second)
                     } catch (t: Throwable) {
                         XLog.e("$TAG open: prepare notification failed for $packageName", t)
                         runCatching { target.discardNotification(request) }

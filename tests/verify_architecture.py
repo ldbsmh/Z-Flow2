@@ -2,7 +2,9 @@
 """Check production source ownership, literal Gradle wiring and Xposed invariants.
 
 Transitional contract: app may use only the public gesture/zflow types listed below;
-Engine is confined to its two Android adapters. ncengine may call same-package JVM
+Engine is confined to its named Android adapters
+(NcWindowBackend, WindowEngineSettings, and the SystemUI notification hook,
+which reads host state through Engine statics like upstream reads SystemUiHost.live). ncengine may call same-package JVM
 rules. Separate feature runtime modules have not yet been extracted.
 shortcut: this lexical check supports literal KTS dependencies, not arbitrary Gradle
 execution or computed/reflected class names; the Gradle task also checks the resolved
@@ -48,7 +50,8 @@ APP_RULE_API = {
 }
 ENGINE = "dev.local.sunwindowdemo.Engine"
 ENGINE_ADAPTERS = {"io.relimus.zflow.service.NcWindowBackend",
-                   "io.relimus.zflow.providers.WindowEngineSettings"}
+                   "io.relimus.zflow.providers.WindowEngineSettings",
+                   "io.relimus.zflow.xposed.hook.HookNotificationAction"}
 MODERN_ENTRIES = ("dev.local.sunwindowdemo.SunWindowModule",
                   "dev.local.sunwindowdemo.BackBridge",
                   "io.relimus.zflow.xposed.hook.ZFlowModule")
@@ -179,7 +182,7 @@ def check_reference(source, name, symbols, graph, errors):
             reason = f"source dependency missing from Gradle: {source.module} -> {target.module}"
         elif source.module == "app":
             if target.module == "ncengine" and (target_name != ENGINE or not ENGINE_ADAPTERS.intersection(source.names)):
-                reason = "backend implementation outside the two Engine adapters"
+                reason = "backend implementation outside the named Engine adapters"
             elif target.module in {"gesture-core", "zflow-core"} and target_name not in APP_RULE_API:
                 reason = "not in the explicit app rule API"
             elif not target.names[target_name]:

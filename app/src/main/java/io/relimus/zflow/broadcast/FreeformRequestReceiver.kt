@@ -3,6 +3,7 @@ package io.relimus.zflow.broadcast
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import io.relimus.zflow.contracts.OpenResult
 
 /**
  * 静态声明的小窗请求接收器（Manifest 中声明，exported=true）。
@@ -20,11 +21,17 @@ class FreeformRequestReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         // 小窗请求需要经能力校验（见 security/BroadcastAuth.kt）。
         // goAsync 让后台线程（请求队列 + Binder）在进程内安全完成后再 finish；
-        // dispatch 返回 false（拒绝）时立即 finish，避免拖到系统广播超时。
+        // 未提交（拒绝/替代）时立即回执并 finish，避免拖到系统广播超时。
         val pendingResult = goAsync()
-        val accepted = StartFreeformReceiver.dispatch(context, intent) {
+        val submission = StartFreeformReceiver.dispatch(context, intent) {
             runCatching { pendingResult.finish() }
         }
-        if (!accepted) runCatching { pendingResult.finish() }
+        if (submission != OpenResult.SUBMITTED) {
+            // 未派发（拒绝/不可用/被先行请求替代）：立即回执，通知点击
+            // 据此决定补发原生还是收手，避免点击被吞。已提交的最终结果
+            // 由 handler 经回执通道送达，不占广播时限。
+            StartFreeformReceiver.sendReply(StartFreeformReceiver.replyOf(intent), submission)
+            runCatching { pendingResult.finish() }
+        }
     }
 }
