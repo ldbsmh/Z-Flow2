@@ -12,7 +12,10 @@ import io.relimus.zflow.service.KeepAliveService
 import io.relimus.zflow.utils.PermissionUtils
 
 /**
- * 通过活动打开应用选择
+ * 通过活动打开侧边栏应用选择（快捷磁贴 / 前台通知 / ASSIST 入口）。
+ *
+ * 这是侧边栏功能：侧边栏关闭时不打开、不启动保活服务，提示先在
+ * 设置中打开侧边栏；打开时才按保活模式检查权限。
  */
 class FloatingActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,6 +29,12 @@ class FloatingActivity : AppCompatActivity() {
         setContentView(R.layout.activity_floating)
 
         val sp = getSharedPreferences(ZFlow.APP_SETTINGS_NAME, MODE_PRIVATE)
+        if (!sp.getBoolean("show_floating", false)) {
+            Toast.makeText(this, getString(R.string.sidebar_not_enabled), Toast.LENGTH_SHORT)
+                .show()
+            finish()
+            return
+        }
         when (sp.getInt("service_type", KeepAliveService.SERVICE_TYPE)) {
             KeepAliveService.SERVICE_TYPE -> {
                 if (PermissionUtils.isAccessibilitySettingsOn(this)) {
@@ -36,7 +45,11 @@ class FloatingActivity : AppCompatActivity() {
                         )
                     }
                 } else {
-                    Toast.makeText(this, getString(R.string.require_accessibility), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this,
+                        getString(R.string.sidebar_requires_accessibility),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
             }
             ForegroundService.SERVICE_TYPE -> {
