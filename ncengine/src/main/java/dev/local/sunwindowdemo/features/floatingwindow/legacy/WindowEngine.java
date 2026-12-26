@@ -514,6 +514,19 @@ final class WindowEngine {
                 }
             }
             trace.arm(pkg,openGeneration);
+            if(i.hasExtra("shortcutLaunch")||i.getBooleanExtra("explicitWindow",false)){
+                // Notification/shortcut entry (upstream explicitWindow): the
+                // PendingIntent may land on a splash that hops to the real
+                // page. Arm the double-buffered launch chain from the exact
+                // top activity so the hop re-covers instead of flashing out.
+                // The port had dropped this, so notification entry revealed
+                // the splash with no chain and the hop was unmasked.
+                synchronized(lock){
+                    s.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());
+                    s.launchFlow.target(a.call(s.task,"topRunningActivity"),
+                        SystemClock.elapsedRealtime());
+                }
+            }
             s.entryFade=!i.getBooleanExtra("morphEntry",false);
             bindLease(s,lease);
             try {
@@ -1187,16 +1200,24 @@ final class WindowEngine {
                 if(top==null||a.integer(top,"getUid")!=s.uid||!s.pkg.equals(a.field(top,"packageName")))return null;
             }
             if(target==s.task){
+                boolean recover=false;
                 if(sourceTask==s.task&&s.launchFlow!=null
-                    &&s.launchFlow.continuing(SystemClock.elapsedRealtime()))
-                    s.launchFlow.target(started,SystemClock.elapsedRealtime());
+                    &&s.launchFlow.continuing(SystemClock.elapsedRealtime())){
+                    recover=s.launchFlow.hop(source,started,SystemClock.elapsedRealtime());
+                    // Covering but the cover itself is gone (failed/skipped):
+                    // the hop still needs an opaque frame up before transition.
+                    recover|=s.launchFlow.covering()&&s.cover==null;
+                }
                 if(WindowPolicy.ownedLaunch(a.integer(requestActivity,"getUid"),s.uid,
                     (Integer)a.field(target,"mUserId"),s.userId,
                     a.call(target,"getDisplayContent")!=null,
                     a.call(requestActivity,"getDisplayContent")==null
                         ||a.call(requestActivity,"getDisplayContent")==a.call(target,"getDisplayContent"))){
-                    preserveOwnedTask(s);return new OwnedStart(s);
+                    preserveOwnedTask(s);
+                    if(recover)recoverChainCover(s);
+                    return new OwnedStart(s);
                 }
+                if(recover)recoverChainCover(s);
                 return null;
             }
             if(source!=null){if(sourceTask!=s.task)return null;}
@@ -1230,9 +1251,12 @@ final class WindowEngine {
                 bindAndSave(next,s.lease);
                 created=next;
             }else if(next.state().restoring())return null;
-            next.launchFlow=s.launchFlow!=null&&s.launchFlow.continuing(SystemClock.elapsedRealtime())
+            boolean sharedFlow=s.launchFlow!=null
+                &&s.launchFlow.continuing(SystemClock.elapsedRealtime());
+            next.launchFlow=sharedFlow
                 ?s.launchFlow:new LaunchCoverFlow(SystemClock.elapsedRealtime());
-            next.launchFlow.changed(SystemClock.elapsedRealtime());
+            if(sharedFlow)next.launchFlow.hop(source,started,SystemClock.elapsedRealtime());
+            else next.launchFlow.target(started,SystemClock.elapsedRealtime());
             SwitchStart ticket=new SwitchStart(s,next,fresh,openGeneration);
             pendingStart=ticket;
             maskAndActivate(next,target,s.placement);
@@ -1396,9 +1420,15 @@ final class WindowEngine {
         if(next.decoration==null)next.decoration=new TaskDecoration(a);
         if(continuousDim)previous.decoration.transferDimTo(next.decoration,next.task);
         else next.decoration.enableDim();
-        boolean continueCover=previous!=null&&previous!=next&&next.launchFlow!=null&&next.launchFlow.active()
-            &&previous.launchFlow==next.launchFlow&&previous.cover!=null&&previous.cover.canRetarget();
-        long entryDelay=previous!=null&&previous!=next&&!previous.state().parked()&&!continueCover?exitCover(previous):0;
+        boolean chainCover=previous!=null&&previous!=next&&next.launchFlow!=null
+            &&next.launchFlow.active()&&previous.launchFlow==next.launchFlow;
+        boolean continueCover=chainCover&&previous.cover!=null&&previous.cover.canRetarget();
+        // Inside a launch chain the presented frame must never be withdrawn
+        // before its replacement is drawn: no exit animation on the previous
+        // window and no fade-in on the next cover, both of which left a gap
+        // where the window disappeared between splash and target page.
+        long entryDelay=previous!=null&&previous!=next&&!previous.state().parked()&&!chainCover?exitCover(previous):0;
+        if(chainCover&&!continueCover)endCover(previous);
         endCover(next);
         if(previous!=null&&previous!=next){
             rememberOrientation(previous);
@@ -1426,10 +1456,10 @@ final class WindowEngine {
                     prepareCover(next,cover);pollCover(next,cover);
                     log.accept("COVER_CHAIN_HANDOFF from="+previous.taskId+" to="+next.taskId);
                 }catch(Exception error){
-                    endCover(previous);beginCover(next,next.placement,next.placement,false);
+                    endCover(previous);beginCover(next,next.placement,next.placement,false,true);
                     log.accept("COVER_CHAIN_REPLACED "+FrameworkAccess.reason(error));
                 }
-            }else beginCover(next,next.placement,next.placement,false);
+            }else beginCover(next,next.placement,next.placement,false,chainCover);
             // A retained parent can already have a valid buffer and need no relayout.
             Object top=a.call(next.task,"topRunningActivity");
             Object main=top==null?null:a.call(top,"findMainWindow",new Class<?>[]{boolean.class},false);
@@ -1512,6 +1542,11 @@ final class WindowEngine {
         }
         if(WindowControl.cancelsLaunch(op)){
             openGeneration++;trace.stop();
+        }
+        if(WindowControl.entryRequest(op)&&s.launchFlow!=null){
+            // The user grabbed the window (drag/mini/full/close): presentation
+            // is theirs now, a later hop must not re-cover over their gesture.
+            s.launchFlow.finish();
         }
         WindowControl.Route route=WindowControl.route(op,controlFacts(s));
         if(route==WindowControl.Route.IGNORE)return;
@@ -2228,7 +2263,35 @@ final class WindowEngine {
             return s.cover==null?0:s.cover.exit();
         }catch(Throwable error){log.accept("COVER_EXIT_SKIPPED "+FrameworkAccess.reason(error));return 0;}
     }
+    /**
+     * Same-task launch-chain hop after the intermediate page was revealed:
+     * put an opaque cover back over the exact same placement synchronously,
+     * inside activityStarting and therefore before the native transition
+     * plays. The window swaps splash -> placeholder -> target without ever
+     * disappearing; pollCover reveals once the target is drawn and quiet.
+     * Caller holds the WM lock.
+     */
+    private void recoverChainCover(Session s){
+        if(s.placement==null||s.state().parked()||s.state().restoring()||s.state().closing()){
+            if(s.launchFlow!=null)s.launchFlow.finish();
+            return;
+        }
+        if(s.cover!=null&&s.cover.canRetarget()){
+            s.cover.target(visualBounds(s.placement));
+            return;
+        }
+        beginCover(s,s.placement,s.placement,false,true);
+        if(s.cover==null){
+            if(s.launchFlow!=null)s.launchFlow.finish();
+            log.accept("COVER_CHAIN_RECOVER_FAILED task="+s.taskId);
+        }else log.accept("COVER_CHAIN_RECOVER task="+s.taskId
+            +" hops="+(s.launchFlow==null?-1:s.launchFlow.hops()));
+    }
     private void beginCover(Session s,Geometry.Placement from,Geometry.Placement to,boolean fullscreen){
+        beginCover(s,from,to,fullscreen,false);
+    }
+    /** instant: opaque in the constructor paint, no entry fade (launch-chain re-cover). */
+    private void beginCover(Session s,Geometry.Placement from,Geometry.Placement to,boolean fullscreen,boolean instant){
         if(from==null||to==null||s.prioritySuspended)return;
         try{
             TaskCover previous=s.cover;
@@ -2239,7 +2302,7 @@ final class WindowEngine {
             }
             float density=a.config(s.task,false).densityDpi/160f;
             float radius=a.integer(s.task,"getWindowingMode")==1?0:density*MotionStyle.radius(from.scale(),s.defaultScale);
-            TaskCover cover=new TaskCover(a,context,s.task,s.parent,s.pkg,visualBounds(from),visualBounds(to),radius,fullscreen?0:density*MotionStyle.radius(to.scale(),s.defaultScale),coverReleaseAlpha(s),s.state().entering()&&s.entryFade&&!fullscreen);
+            TaskCover cover=new TaskCover(a,context,s.task,s.parent,s.pkg,visualBounds(from),visualBounds(to),radius,fullscreen?0:density*MotionStyle.radius(to.scale(),s.defaultScale),coverReleaseAlpha(s),!instant&&s.state().entering()&&s.entryFade&&!fullscreen);
             s.cover=cover;prepareCover(s,cover);
             if(previous!=null){
                 log.accept("COVER_REPLACED task="+s.taskId+" old="+previous.state());
@@ -2252,9 +2315,23 @@ final class WindowEngine {
     private void prepareCover(Session s,TaskCover cover)throws Exception{
         cover.beforeReveal(()->{
             renderFrame(s);
-            if(s.launchFlow!=null)s.launchFlow.finish();
+            // Reveal does not end the launch chain: stay armed so a splash
+            // hop re-covers synchronously instead of flashing the window out.
+            LaunchCoverFlow flow=s.launchFlow;
+            if(flow!=null&&flow.covering()){
+                flow.reveal(SystemClock.elapsedRealtime());
+                if(handler!=null)handler.postDelayed(()->{
+                    synchronized(lock){
+                        if(s.launchFlow==flow&&flow.armedExpired(SystemClock.elapsedRealtime())){
+                            flow.finish();
+                            log.accept("COVER_CHAIN_ARMED_EXPIRED task="+s.taskId);
+                        }
+                    }
+                },LaunchCoverFlow.ARMED_MS+100);
+            }
         });
-        cover.entryDecorations(s.state().entering()&&!s.coverFullscreen);
+        boolean chainHop=s.launchFlow!=null&&s.launchFlow.covering()&&s.launchFlow.hops()>0;
+        cover.entryDecorations(s.state().entering()&&!s.coverFullscreen&&!chainHop);
         if(s.startMask!=null&&s.startMask.holding()){
             s.startMask.transfer();s.startMask.continueWith(cover.mask);s.startMask=null;
         }
