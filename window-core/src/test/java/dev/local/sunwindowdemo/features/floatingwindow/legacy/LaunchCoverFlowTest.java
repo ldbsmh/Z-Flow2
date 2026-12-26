@@ -7,83 +7,159 @@ import static org.junit.Assert.*;
 public class LaunchCoverFlowTest {
 
     @Test
-    public void quietIntervalEndsAfterOneSecondOfNoChange() {
+    public void quietIntervalIsShortPromptReveal() {
         LaunchCoverFlow flow = new LaunchCoverFlow(1000);
         assertTrue(flow.active());
+        assertTrue(flow.covering());
         assertTrue(flow.continuing(1500));
-        assertFalse("尚未就绪", flow.ready(true, 1200));
-        assertFalse("重绘未稳定满 1 秒", flow.ready(true, 2100));
-        assertTrue("满 1 秒后可以结束", flow.ready(true, 2200));
+        assertFalse("尚未绘制稳定", flow.ready(true, 1050));
+        assertFalse(flow.ready(true, 1129));
+        assertTrue("静默满 80ms 即可揭示", flow.ready(true, 1130));
     }
 
     @Test
     public void changeResetsQuietWindow() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
-        assertFalse(flow.ready(true, 500));
-        flow.changed(700);
-        // changed 清掉 readyAt：下一次 ready() 重新计时
-        assertFalse("改动后重新计时", flow.ready(true, 1500));
-        assertFalse("未到 1 秒", flow.ready(true, 2499));
-        assertTrue("满 1 秒后可结束", flow.ready(true, 2500));
+        assertFalse(flow.ready(true, 50));
+        flow.changed(70);
+        assertFalse("改动后重新计时", flow.ready(true, 149));
+        assertTrue(flow.ready(true, 229));
     }
 
     @Test
-    public void targetHopResetsQuietWindow() {
+    public void hopWhileCoveringKeepsCoverAndResetsQuiet() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
         Object splash = new Object(), main = new Object();
-        flow.target(splash, 100);
-        assertFalse(flow.ready(true, 500));
-        // Splash 跳主 Activity：新目标重新计时，遮罩不能在主页面稳定前淡出
-        flow.target(main, 900);
-        assertFalse("跳目标后重新计时", flow.ready(true, 1500));
-        assertFalse(flow.ready(true, 2499));
-        assertTrue(flow.ready(true, 2500));
+        flow.target(splash, 10);
+        assertFalse(flow.ready(true, 50));
+        // 遮罩还没撤，Splash 就跳了：不需要重盖，旧遮罩持续呈现
+        assertFalse("覆盖中跳转不重盖", flow.hop(splash, main, 60));
+        assertTrue(flow.covering());
+        assertFalse("新目标未稳定", flow.ready(true, 139));
+        assertTrue(flow.ready(true, 219));
         // 同一目标重复上报不重置
         LaunchCoverFlow same = new LaunchCoverFlow(0);
-        same.target(main, 100);
-        assertFalse(same.ready(true, 500));
-        same.target(main, 900);
-        assertTrue("同目标不重置静默窗口", same.ready(true, 1500));
+        same.target(main, 10);
+        assertFalse(same.ready(true, 20));
+        same.target(main, 500);
+        assertTrue(same.ready(true, 590));
     }
 
     @Test
-    public void notDrawnNeverReady() {
+    public void hopAfterRevealRequiresSynchronousRecover() {
+        LaunchCoverFlow flow = new LaunchCoverFlow(0);
+        Object splash = new Object(), main = new Object();
+        flow.target(splash, 10);
+        assertFalse(flow.ready(true, 20));
+        assertTrue(flow.ready(true, 100));
+        flow.reveal(100);
+        assertTrue("揭示后链未结束", flow.armed());
+        assertTrue(flow.active());
+        // Splash 停留约 1 秒后跳目标页：必须同步重盖，不能先消失
+        assertTrue("已揭示帧跳转必须重盖", flow.hop(splash, main, 1100));
+        assertTrue(flow.covering());
+        // 目标未 drawn 前绝不撤旧帧（遮罩）
+        assertFalse(flow.ready(false, 2000));
+        assertFalse("drawn 但未静默", flow.ready(true, 2050));
+        assertTrue("目标 drawn 且静默后单次揭示", flow.ready(true, 2130));
+        flow.reveal(2130);
+        assertTrue(flow.armed());
+    }
+
+    @Test
+    public void consecutiveHopsRevealOnlyOnceAtEnd() {
+        LaunchCoverFlow flow = new LaunchCoverFlow(0);
+        Object splash = new Object(), main = new Object(), detail = new Object();
+        flow.target(splash, 0);
+        assertFalse(flow.ready(true, 20));
+        assertTrue(flow.ready(true, 100));
+        flow.reveal(100);
+        assertTrue(flow.hop(splash, main, 500));
+        // main 还没揭示就再跳 detail：仍在覆盖中，不产生第二次揭示/重盖
+        assertFalse(flow.hop(main, detail, 700));
+        assertFalse(flow.ready(true, 750));
+        assertTrue(flow.ready(true, 830));
+        assertEquals(2, flow.hops());
+    }
+
+    @Test
+    public void armedExpiryEndsChainWithoutRecover() {
+        LaunchCoverFlow flow = new LaunchCoverFlow(0);
+        Object splash = new Object(), main = new Object();
+        flow.target(splash, 0);
+        assertFalse(flow.ready(true, 20));
+        assertTrue(flow.ready(true, 100));
+        flow.reveal(100);
+        assertFalse(flow.armedExpired(3100));
+        assertTrue(flow.armedExpired(3101));
+        assertFalse("armed 过期后的跳转是普通导航，不重盖",
+                flow.hop(splash, main, 3200));
+        assertFalse(flow.active());
+    }
+
+    @Test
+    public void hopBudgetBoundsRecoveries() {
+        LaunchCoverFlow flow = new LaunchCoverFlow(0);
+        Object a = new Object(), b = new Object(), c = new Object(), d = new Object(), e = new Object();
+        flow.target(a, 0);
+        flow.reveal(100);
+        assertTrue(flow.hop(a, b, 200));
+        flow.reveal(300);
+        assertTrue(flow.hop(b, c, 400));
+        flow.reveal(500);
+        assertTrue(flow.hop(c, d, 600));
+        flow.reveal(700);
+        assertFalse("跳数预算耗尽后不再重盖", flow.hop(d, e, 800));
+        assertFalse(flow.active());
+    }
+
+    @Test
+    public void hopFromOtherActivityIsNotLaunchChain() {
+        LaunchCoverFlow flow = new LaunchCoverFlow(0);
+        Object splash = new Object(), other = new Object(), main = new Object();
+        flow.target(splash, 0);
+        flow.reveal(100);
+        assertFalse(flow.hop(other, main, 200));
+        assertFalse("来源不是链目标，链结束", flow.active());
+    }
+
+    @Test
+    public void notDrawnNeverReadyButTimeoutRevealsDrawn() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
         assertFalse(flow.ready(false, 4000));
         assertFalse("超时但未绘制", flow.ready(false, 5000));
+        assertTrue("超时兜底揭示已绘制帧", flow.ready(true, 5000));
     }
 
     @Test
-    public void timeoutEndsRegardlessOfQuietWindow() {
+    public void hopExtendsLegDeadlineWithinTotalCap() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
-        assertFalse(flow.timedOut(4999));
-        assertTrue(flow.timedOut(5000));
-        assertFalse("超时后不再继续", flow.continuing(5000));
-        assertTrue(flow.active());
-        flow.finish();
-        assertFalse(flow.active());
-        assertTrue("结束后 ready 直接返回 drawn", flow.ready(true, 6000));
+        Object splash = new Object(), main = new Object();
+        flow.target(splash, 0);
+        flow.reveal(2000);
+        assertTrue(flow.hop(splash, main, 4000));
+        assertFalse("新一腿有自己的期限", flow.timedOut(8000));
+        assertTrue(flow.timedOut(9000));
+        assertFalse(flow.continuing(9000));
     }
 
     @Test
     public void invisibilityPausesTheClock() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
-        flow.visibility(false, 600);
-        flow.visibility(true, 1600);
-        // 1000ms 不可见期间时钟暂停：静默窗口从恢复时刻继续计算
-        assertFalse("恢复后尚未稳定 1 秒", flow.ready(true, 1900));
-        // 恢复瞬间 readyAt 重设为 1900（之前没到过 1 秒静默），再过 1 秒才能结束
-        assertFalse("恢复后不足 1 秒", flow.ready(true, 2899));
-        assertTrue("恢复满 1 秒后可结束", flow.ready(true, 2900));
+        flow.visibility(false, 60);
+        flow.visibility(true, 1060);
+        assertFalse(flow.ready(true, 1100));
+        assertTrue(flow.ready(true, 1180));
+        assertFalse("不可见时间不计入超时", flow.timedOut(5500));
+        assertTrue(flow.timedOut(6000));
     }
 
     @Test
-    public void hiddenTimeDoesNotCountTowardsTimeout() {
+    public void finishEndsChain() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
-        flow.visibility(false, 1000);
-        flow.visibility(true, 5000);
-        assertFalse("不可见 4 秒不计入超时", flow.timedOut(5500));
-        flow.changed(5500);
-        assertTrue("总时长仍会到上限", flow.timedOut(9000));
+        flow.finish();
+        assertFalse(flow.active());
+        assertFalse(flow.hop(new Object(), new Object(), 100));
+        assertTrue("结束后 ready 直接返回 drawn", flow.ready(true, 6000));
     }
 }
