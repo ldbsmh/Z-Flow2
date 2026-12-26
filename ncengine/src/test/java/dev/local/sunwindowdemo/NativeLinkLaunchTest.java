@@ -63,7 +63,25 @@ public class NativeLinkLaunchTest {
         assertFalse(ShareWindow.eligibleIntent(null));
     }
     @Test public void ordinaryStartsCannotCreateShareAcquisitionTicket()throws Exception{
-        assertNull(engine.shareActivityStarting(new Object(),new Object()));
+        // No active managed window: a launch-chain hop has nothing to follow.
+        assertNull(engine.activityStarting(null,new Object(),new Object(),0,10123));
         assertEquals(List.of(session),access.field(engine,"sessions"));
+    }
+    @Test public void linkedEligibilityFollowsOrdinaryAppStartsOnly(){
+        // Splash -> main and other ordinary same-app hops qualify for following.
+        assertTrue(ShareWindow.linkedEligibleIntent(new Intent(Intent.ACTION_MAIN)));
+        assertTrue(ShareWindow.linkedEligibleIntent(new Intent(Intent.ACTION_VIEW,Uri.parse("https://example.com"))));
+        assertTrue(ShareWindow.linkedEligibleIntent(new Intent("example.OPEN")));
+        // Native system interactions and dial/call keep native presentation.
+        assertFalse(ShareWindow.linkedEligibleIntent(new Intent(Intent.ACTION_GET_CONTENT)));
+        assertFalse(ShareWindow.linkedEligibleIntent(new Intent("android.settings.SETTINGS")));
+        assertFalse(ShareWindow.linkedEligibleIntent(new Intent(Intent.ACTION_DIAL,Uri.parse("tel:10086"))));
+        assertFalse(ShareWindow.linkedEligibleIntent(new Intent(Intent.ACTION_CHOOSER)));
+        assertFalse(ShareWindow.linkedEligibleIntent(null));
+        // Sharing an APK is not an install request.
+        assertFalse(ShareWindow.installerIntent(new Intent(Intent.ACTION_SEND)
+            .setType("application/vnd.android.package-archive")));
+        assertTrue(ShareWindow.installerIntent(new Intent(Intent.ACTION_VIEW)
+            .setType("application/vnd.android.package-archive")));
     }
 }

@@ -286,6 +286,8 @@ public final class SunWindowModule extends XposedModule {
             Class<?> starter=Class.forName("com.android.server.wm.ActivityStarter",false,p.getClassLoader());
             java.lang.reflect.Field sourceRecord=a.field(starter,"mSourceRecord");
             java.lang.reflect.Field lastStarted=a.field(starter,"mLastStartActivityRecord");
+            java.lang.reflect.Field realCallingUid=a.field(starter,"mRealCallingUid");
+            java.lang.reflect.Field activityIntent=a.field(a.activity,"intent");
             // Optional exact-PendingIntent attribution. Missing members affect explicit jumps only.
             java.lang.reflect.Field[] launchOrigin=new java.lang.reflect.Field[2];
             try{
@@ -313,9 +315,12 @@ public final class SunWindowModule extends XposedModule {
                         Object request=launchOrigin[0].get(chain.getThisObject());
                         shortcutTicket=engine.shortcutLaunchTicket(request==null?null:launchOrigin[1].get(request),sourceRecord.get(chain.getThisObject()));
                     }catch(Exception error){note("WINDOW_LAUNCH_OBSERVE_FAILED "+FrameworkAccess.reason(error));}
-                    if(code>=0&&code<=3&&shortcutTicket==null&&engine.shareLaunch.get()!=null)try{
-                        ticket=engine.shareActivityStarting(chain.getArg(0),lastStarted.get(chain.getThisObject()));
-                    }catch(Exception e){note("SHARE_START_OBSERVE_FAILED "+FrameworkAccess.reason(e));}
+                    if(code>=0&&code<=3&&shortcutTicket==null)try{
+                        android.content.Intent intent=(android.content.Intent)activityIntent.get(chain.getArg(0));
+                        ticket=engine.activityStarting(sourceRecord.get(chain.getThisObject()),chain.getArg(0),
+                            lastStarted.get(chain.getThisObject()),intent==null?0:intent.getFlags(),
+                            realCallingUid.getInt(chain.getThisObject()));
+                    }catch(Exception e){note("HANDOFF_OBSERVE_FAILED "+FrameworkAccess.reason(e));}
                     boolean success=false;
                     try{
                         Object result=chain.proceed();success=result!=null;
@@ -328,7 +333,7 @@ public final class SunWindowModule extends XposedModule {
                             engine.shortcutActivityStarted(shortcutTicket,started);
                         }catch(Exception e){note("SHORTCUT_OBSERVE_FAILED "+FrameworkAccess.reason(e));}
                         return result;
-                    }finally{engine.shareActivityStartResult(ticket,success);}
+                    }finally{engine.activityStartResult(ticket,success);}
                 }));
             engine.preflightReady();
             note("HOOKS_READY count="+handles.size()+" version="+BuildConfig.MODULE_VERSION_NAME+"; system scopes only");
