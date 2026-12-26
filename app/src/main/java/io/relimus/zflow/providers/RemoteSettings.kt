@@ -200,20 +200,24 @@ object RemoteSettings {
         return notificationListState(getNotificationEnabledKeys(context), packageName, userId)
     }
 
+    /** 预热是否已热的纯判定：开关与名单两份缓存都非空才算热（关/空名单也是热）。 */
+    internal fun notificationWarm(switchState: Boolean?, keys: Set<String>?): Boolean =
+        switchState != null && keys != null
+
     /**
      * 预热通知判定要读的两份缓存（总开关 + 名单），后台刷新、不阻塞调用方。
+     * @return 两份缓存当前是否都已热；false 时调用方应退避重试——只发一次
+     * 预热不够：Provider 进程还没起来时后台刷新失败并记退避，之后无人
+     * 再触发，重启后第一击仍是 switch-cold（2026-12-26 真机现场）。
      *
-     * 通知 Hook 装好后就该调用：否则 SystemUI 冷启动后第一次点击时开关缓存
-     * 是冷的、走原生全屏，且判定短路连名单都不预热，第二次点击名单又是冷的，
-     * 要到第三次才可能小窗——用户只会看到「点击通知以小窗打开不生效」。
-     * 上游 NativeComplements 的配置常驻 SystemUI 宿主进程、无此冷启动问题；
-     * Z-Flow 的开关/名单在自己进程的 Provider 后面，必须主动预热补齐。
-     * 顺带把名单变更观察者在后台线程注册好（[call] 内完成）。
+     * 通知 Hook 装好后就该调用并重试到热：否则 SystemUI 冷启动后第一次
+     * 点击时开关缓存是冷的、走原生全屏——用户只会看到「点击通知以小窗
+     * 打开不生效」。上游 NativeComplements 的配置常驻 SystemUI 宿主进程、
+     * 无此冷启动问题；Z-Flow 的开关/名单在自己进程的 Provider 后面，
+     * 必须主动预热补齐。顺带把名单变更观察者在后台线程注册好（[call] 内完成）。
      */
-    fun prewarmNotification(context: Context) {
-        notificationFreeformState(context)
-        getNotificationEnabledKeys(context)
-    }
+    fun prewarmNotification(context: Context): Boolean =
+        notificationWarm(notificationFreeformState(context), getNotificationEnabledKeys(context))
 
     /**
      * 同步 Provider 往返。**只允许在 StaleCache 后台刷新线程调用**，

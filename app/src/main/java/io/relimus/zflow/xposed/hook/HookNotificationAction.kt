@@ -52,6 +52,12 @@ import java.lang.reflect.Modifier
  * (a2) 用户要求的多用户/分身处理（刻意偏离上游只接管当前用户）：
  * 前台判定比 (包名,userId) 二元组，分身在前台不拦主用户通知；
  * notice 与 PendingIntent 创建者同用户即可，下游按 notice 用户打开；
+ * (a3) category=alarm 不再排除（刻意偏离上游）：上游排除 alarm 是防
+ * 闹钟通知被改道，但普通推送滥用 alarm 类别很常见（2026-12-26 起点
+ * 读书真机现场：其余子条件全过、只被 category=alarm 拦下），且白名单
+ * 已在就绪门先行判定——能走到 contentLaunch 的点击必然是用户显式
+ * opt-in 的应用，alarm 类别不该再拦。category=call 保留排除（来电
+ * 接听流程敏感）；
  * (b) 引擎交接：上游在 SystemUI 内直接 Wire.openNotification 到
  * system_server 引擎，Z-Flow 经 StartFreeformReceiver 广播到本应用进程
  * 再由 Engine 派发，中间多一层黑名单裁决与请求队列。fill-in Intent 与
@@ -126,34 +132,66 @@ object HookNotificationAction {
     }
 
     /**
-     * 装好 Hook 后预热开关/名单缓存（见类注释的冷启动问题）。
-     * onPackageLoaded 时 SystemUI 的 Application 还没创建、拿不到 Context，
-     * 在主线程上有限次延迟重试，拿到就预热一次；判定路径本身也会触发
-     * 后台刷新，这里只是把第一次点击前的冷窗口关掉。
+     * 预热重试间隔：第 [attempt] 次尝试前的延迟，null 表示放弃。
+     * 前段密（SystemUI/Application/Provider 刚起来的窗口），后段 30 秒
+     * 一次兜底到约 10 分钟；每次尝试只是读内存缓存 + 触发后台刷新，
+     * 不阻塞主线程。纯函数便于单测钉死节奏。
      */
-    private fun schedulePrewarm(attempt: Int = 0) {
-        val delays = longArrayOf(0L, 1_000L, 3_000L, 10_000L)
-        if (attempt >= delays.size) {
-            XLog.w("$TAG prewarm skipped: no host context after ${delays.size} attempts")
+    internal fun prewarmDelayMillis(attempt: Int): Long? {
+        val early = longArrayOf(0L, 500L, 1_000L, 2_000L, 3_000L, 5_000L, 8_000L, 13_000L)
+        return when {
+            attempt < 0 -> null
+            attempt < early.size -> early[attempt]
+            attempt < early.size + 20 -> 30_000L
+            else -> null
+        }
+    }
+
+    /**
+     * 装好 Hook 后预热开关/名单缓存（见类注释的冷启动问题），**重试到
+     * 热为止**。旧版只在拿不到 Context 时重试、拿到就发一次预热便收工：
+     * Provider 进程还没起来时后台刷新失败（StaleCache 记失败退避），
+     * 之后无人再触发刷新，重启后第一击仍是 switch-cold（2026-12-26
+     * 起点读书真机现场，第二击才热）。现在每次尝试都读一遍两份缓存
+     * （触发后台刷新），两份都非空才停；判定路径本身也会触发刷新，
+     * 这里是把第一次点击前的冷窗口尽量关掉。
+     */
+    private fun schedulePrewarm(attempt: Int = 0, generation: Long = hookGeneration) {
+        val delay = prewarmDelayMillis(attempt)
+        if (delay == null) {
+            XLog.w("$TAG prewarm gave up after $attempt attempts (cache still cold)")
             return
         }
         Handler(Looper.getMainLooper()).postDelayed({
+            // Hook 已 reset/重装时旧代次的重试链作废，新代次会重新排。
+            if (generation != hookGeneration || !inited) return@postDelayed
             val context = hostContext()
             if (context == null) {
-                schedulePrewarm(attempt + 1)
+                schedulePrewarm(attempt + 1, generation)
             } else {
                 BroadcastAuth.prewarm(context)
-                RemoteSettings.prewarmNotification(context)
-                XLog.i("$TAG notification settings prewarm issued")
+                if (RemoteSettings.prewarmNotification(context)) {
+                    XLog.i(
+                        "$TAG notification settings prewarm warm attempt=${attempt + 1}"
+                    )
+                } else {
+                    if (attempt == 0) {
+                        XLog.i("$TAG notification settings prewarm issued, retrying until warm")
+                    }
+                    schedulePrewarm(attempt + 1, generation)
+                }
             }
-        }, delays[attempt])
+        }, delay)
     }
 
     // ==================== 资格判定（移植上游 NotificationWindow / SystemUiHost） ====================
 
     /**
      * 只有通知正文的原 Activity contentIntent 才改道：动作按钮、广播/服务型
-     * PendingIntent、分组摘要、来电/闹钟、全屏通知都保持原生。
+     * PendingIntent、分组摘要、来电、全屏通知都保持原生。
+     * category=alarm 放行（刻意偏离上游，见类注释 a3）：白名单已在就绪门
+     * 先行判定，走到这里的必然是用户显式 opt-in 的应用，普通推送滥用
+     * alarm 类别（起点读书）不该被拦；category=call 保留排除。
      * 拆成纯值参数便于单测（上游 NotificationWindowTest 的同组用例）。
      */
     internal fun contentLaunch(
@@ -165,7 +203,7 @@ object HookNotificationAction {
     ): Boolean =
         pendingIsActivity && pendingIsContentIntent &&
             flags and Notification.FLAG_GROUP_SUMMARY == 0 && !hasFullScreenIntent &&
-            Notification.CATEGORY_CALL != category && Notification.CATEGORY_ALARM != category
+            Notification.CATEGORY_CALL != category
 
     /**
      * contentLaunch 五个子条件的实际值，进判定日志。真机只报
@@ -336,6 +374,7 @@ object HookNotificationAction {
         val foregroundUserId: Int? = null,
         val ready: ReadyState? = null,
         val detail: String? = null,
+        val creatorUserId: Int? = null,
     )
 
     /**
@@ -350,12 +389,38 @@ object HookNotificationAction {
     ): Decision {
         if (notice == null || pending == null) return Decision(null, "missing-notice-or-pending")
         val packageName = notice.packageName
+        // 前台在判定一开始就采样一次并贯穿全部 Decision：判定顺序不变，
+        // 但被前面几道门拦下的点击日志也带本次真实前台与任务栈快照。
+        // 旧版只在走到前台门时才采样，switch-cold / not-content-launch 的
+        // 日志里 fgTasks 是上一次采样的残值（重启后首次点击是初始空串），
+        // 看起来像 getRunningTasks 返回空，误导排查（2026-12-26 现场）。
+        // 前台检测走上游方法（SystemUiHost.notificationForeground，只跳过自家
+        // active/pinned 小窗任务），比较 (包名,userId) 二元组：分身在前台
+        // 不拦主用户通知，反之亦然。
+        val foreground = Engine.notificationForeground()
+        // UserHandle.hashCode() == userId（隐藏 API getIdentifier 的等价取法，
+        // 与 FreeformRequestHandler 的 profile 匹配同一约定）。提前取好进
+        // 全部 Decision 日志：用户门排在 contentLaunch 之后，被前面门拦下
+        // 时也要能从同一行看出 creator 与 notice 是否同用户。
+        val creatorUserId = pending.creatorUserHandle.hashCode()
         val ready = readyState(context, packageName, notice.userId)
-        ready.reason?.let { return Decision(null, it, ready = ready) }
+        ready.reason?.let {
+            return Decision(
+                null, it,
+                foreground = foreground?.packageName,
+                foregroundUserId = foreground?.userId,
+                ready = ready, creatorUserId = creatorUserId,
+            )
+        }
         val notification = notice.notification
-            ?: return Decision(null, "missing-notification", ready = ready)
-        // 与上游 contentLaunch 逐字等价：pending.equals(contentIntent)
-        // （Kotlin == 即 equals，PendingIntent 按目标记录判等）。
+            ?: return Decision(
+                null, "missing-notification",
+                foreground = foreground?.packageName,
+                foregroundUserId = foreground?.userId,
+                ready = ready, creatorUserId = creatorUserId,
+            )
+        // pending.equals(contentIntent)（Kotlin == 即 equals，PendingIntent
+        // 按目标记录判等）；category=alarm 放行见 contentLaunch 注释。
         val detail = contentLaunchDetail(
             flags = notification.flags,
             category = notification.category,
@@ -371,11 +436,12 @@ object HookNotificationAction {
                 pendingIsActivity = pending.isActivity,
                 pendingIsContentIntent = pending == notification.contentIntent,
             )
-        ) return Decision(null, "not-content-launch", ready = ready, detail = detail)
-        // 前台检测走上游方法（SystemUiHost.notificationForeground，只跳过自家
-        // active/pinned 小窗任务），但比较 (包名,userId) 二元组：分身在前台
-        // 不拦主用户通知，反之亦然。
-        val foreground = Engine.notificationForeground()
+        ) return Decision(
+            null, "not-content-launch",
+            foreground = foreground?.packageName,
+            foregroundUserId = foreground?.userId,
+            ready = ready, detail = detail, creatorUserId = creatorUserId,
+        )
         foregroundReason(
             packageName, notice.userId, foreground?.packageName, foreground?.userId ?: -1,
         )?.let {
@@ -383,18 +449,16 @@ object HookNotificationAction {
                 null, it,
                 foreground = foreground?.packageName,
                 foregroundUserId = foreground?.userId,
-                ready = ready,
+                ready = ready, creatorUserId = creatorUserId,
                 detail = detail,
             )
         }
-        // UserHandle.hashCode() == userId（隐藏 API getIdentifier 的等价取法，
-        // 与 FreeformRequestHandler 的 profile 匹配同一约定）。
-        userReason(notice.userId, pending.creatorUserHandle.hashCode())?.let {
+        userReason(notice.userId, creatorUserId)?.let {
             return Decision(
                 null, it,
                 foreground = foreground?.packageName,
                 foregroundUserId = foreground?.userId,
-                ready = ready,
+                ready = ready, creatorUserId = creatorUserId,
                 detail = detail,
             )
         }
@@ -403,7 +467,7 @@ object HookNotificationAction {
                 null, "excluded-package",
                 foreground = foreground?.packageName,
                 foregroundUserId = foreground?.userId,
-                ready = ready,
+                ready = ready, creatorUserId = creatorUserId,
                 detail = detail,
             )
         }
@@ -411,7 +475,7 @@ object HookNotificationAction {
             Click(notice, pending), "eligible",
             foreground = foreground?.packageName,
             foregroundUserId = foreground?.userId,
-            ready = ready,
+            ready = ready, creatorUserId = creatorUserId,
             detail = detail,
         )
     }
@@ -422,7 +486,7 @@ object HookNotificationAction {
         XLog.i(
             "$TAG click stage=$stage pkg=${notice?.packageName} user=${notice?.userId} decision=" +
                 (if (decision.click != null) "freeform" else "native reason=${decision.reason}") +
-                " detail=${decision.detail}" +
+                " detail=${decision.detail} creator=${decision.creatorUserId}" +
                 " foreground=${decision.foreground} foregroundUser=${decision.foregroundUserId}" +
                 " switch=${ready?.switchState} list=${ready?.listState}" +
                 " host=${ready?.hostReady} backend=${ready?.backendState}" +
@@ -690,6 +754,11 @@ object HookNotificationAction {
                     var foregroundUserId: Int? = null
                     try {
                         context = hostContext()
+                        // 前台先采样一次供判定与日志共用：被身份/就绪门拦下时
+                        // 日志里的 fgTasks 也是本次快照，不是上一次的残值。
+                        val fg = Engine.notificationForeground()
+                        foreground = fg?.packageName
+                        foregroundUserId = fg?.userId
                         // 与上游一致的二次核对：仍就绪、默认显示器、前台未变、
                         // 且发送的正是 runner 里判定过的那条通知与 PendingIntent。
                         // fill-in Intent 一并捕获透传（上游 startFill → launchFillIn）。
@@ -713,9 +782,6 @@ object HookNotificationAction {
                                     context, selected.notice.packageName, selected.notice.userId,
                                 ).reason
                                 val fgReason = if (ready == null) {
-                                    val fg = Engine.notificationForeground()
-                                    foreground = fg?.packageName
-                                    foregroundUserId = fg?.userId
                                     foregroundReason(
                                         selected.notice.packageName, selected.notice.userId,
                                         foreground, foregroundUserId ?: -1,
