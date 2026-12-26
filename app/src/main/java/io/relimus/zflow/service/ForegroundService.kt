@@ -14,20 +14,22 @@ import android.os.IBinder
 import io.relimus.zflow.R
 import io.relimus.zflow.app.ZFlow
 import io.relimus.zflow.ui.floating.FloatingActivity
+import io.relimus.zflow.utils.PermissionGate
 import io.relimus.zflow.utils.cast
 
 /**
- * 前台服务保活模式。
+ * 侧边栏的前台服务保活模式。
  *
  * 悬浮按钮 / 应用选择浮层的全部逻辑已移至 [FloatingWindowController]，
- * 本类只负责：前台通知、Service 生命周期、以及启动时校验当前
- * 保活模式是否确实是前台服务。
+ * 本类只负责：前台通知、Service 生命周期、以及启动时校验侧边栏
+ * 已打开且保活模式确实是前台服务。侧边栏关闭时不保活、不用前台
+ * 服务，核心功能不依赖本服务。
  */
 class ForegroundService : Service(),
     SharedPreferences.OnSharedPreferenceChangeListener {
 
     private lateinit var sp: SharedPreferences
-    private lateinit var floatingController: FloatingWindowController
+    private var floatingController: FloatingWindowController? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -35,20 +37,41 @@ class ForegroundService : Service(),
         sp = getSharedPreferences(ZFlow.APP_SETTINGS_NAME, MODE_PRIVATE)
         sp.registerOnSharedPreferenceChangeListener(this)
 
-        if (sp.getInt("service_type", KeepAliveService.SERVICE_TYPE) != SERVICE_TYPE) {
-            // 不是前台服务模式，关闭自己
+        if (!shouldKeepAlive()) {
+            // 侧边栏关闭或不是前台服务模式：不保活，关闭自己。
+            // onStartCommand 仍会被调用并完成 startForeground 义务后 stopSelf。
+            isRunning = false
             stopSelf()
             return
         }
 
         isRunning = true
-        floatingController = FloatingWindowController(this)
-        floatingController.attach()
+        floatingController = FloatingWindowController(this).also { it.attach() }
     }
 
     override fun onBind(intent: Intent): IBinder? = null
 
+    /** 是否应保活：侧边栏已打开且保活模式为前台服务。 */
+    private fun shouldKeepAlive(): Boolean =
+        PermissionGate.shouldRunForegroundKeepAlive(
+            sidebarEnabled = sp.getBoolean("show_floating", false),
+            foregroundMode = sp.getInt("service_type", KeepAliveService.SERVICE_TYPE) ==
+                SERVICE_TYPE,
+        )
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!shouldKeepAlive()) {
+            // startForegroundService 已发出时必须履行 startForeground 义务，
+            // 否则系统按未及时前台化处理；履行后立即停掉，不留常驻通知。
+            startForegroundWithNotification()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startForegroundWithNotification()
+        return START_STICKY
+    }
+
+    private fun startForegroundWithNotification() {
         val notificationManager = getSystemService(NOTIFICATION_SERVICE).cast<NotificationManager>()
         val notificationIntent = Intent(this, FloatingActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
@@ -77,22 +100,20 @@ class ForegroundService : Service(),
         } else {
             startForeground(3, notification)
         }
-
-        return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
-        if (::floatingController.isInitialized) floatingController.detach()
+        floatingController?.detach()
+        floatingController = null
         runCatching { sp.unregisterOnSharedPreferenceChangeListener(this) }
         super.onDestroy()
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
-        // 悬浮窗相关 key 由 FloatingWindowController 自行监听
-        if (key == "service_type" &&
-            sp.getInt("service_type", KeepAliveService.SERVICE_TYPE) != SERVICE_TYPE
-        ) {
+        // 关闭侧边栏或切换保活模式后立即停止保活，常驻通知随服务销毁移除；
+        // 其余悬浮窗 key 由 FloatingWindowController 自行监听。
+        if ((key == "show_floating" || key == "service_type") && !shouldKeepAlive()) {
             stopSelf()
         }
     }

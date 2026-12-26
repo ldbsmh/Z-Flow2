@@ -61,7 +61,8 @@ class PermissionActivity : AppCompatActivity(), View.OnClickListener {
                 startActivity(Intent(this, SplashActivity::class.java))
                 finish()
             } else {
-                // 无障碍是当前模式的必需项却未开启时，给明确提示而不是笼统的「缺权限」。
+                // 侧边栏已打开且无障碍是其保活必需项却未开启时，
+                // 给明确提示而不是笼统的「缺权限」。
                 val message = if (isAccessibilityRequired() &&
                     !PermissionUtils.isAccessibilitySettingsOn(this)
                 ) {
@@ -83,17 +84,23 @@ class PermissionActivity : AppCompatActivity(), View.OnClickListener {
         checkPermission()
     }
 
-    /** 当前服务类型是否依赖无障碍：无障碍保活模式必需，前台服务模式不需要。 */
+    /**
+     * 无障碍是否必需：只有侧边栏已打开且保活模式为无障碍时才必需。
+     * 侧边栏关闭（首次安装默认）时不索要无障碍，也不卡进主界面的门。
+     */
     private fun isAccessibilityRequired(): Boolean {
         val sp = getSharedPreferences(ZFlow.APP_SETTINGS_NAME, MODE_PRIVATE)
-        return sp.getInt("service_type", KeepAliveService.SERVICE_TYPE) ==
-            KeepAliveService.SERVICE_TYPE
+        return PermissionGate.accessibilityRequired(
+            sidebarEnabled = sp.getBoolean("show_floating", false),
+            accessibilityMode = sp.getInt("service_type", KeepAliveService.SERVICE_TYPE) ==
+                KeepAliveService.SERVICE_TYPE,
+        )
     }
 
     private fun checkPermission(): Boolean {
         val xposedActive = checkXposedPermission()
-        // 放行必须纳入无障碍状态：旧实现丢弃了 checkKeepAliveService 的返回值，
-        // 没开无障碍也能进主界面，随后悬浮球静默不工作。
+        // 放行只在侧边栏需要无障碍保活时才纳入无障碍状态；
+        // 侧边栏关闭时无障碍卡隐藏、不提示、不卡门。
         val accessibilityEnabled = checkKeepAliveService()
         val overlayGranted = checkOverlayPermission()
 
@@ -122,6 +129,11 @@ class PermissionActivity : AppCompatActivity(), View.OnClickListener {
     private fun checkKeepAliveService(): Boolean {
         val enabled = PermissionUtils.isAccessibilitySettingsOn(this)
         val running = KeepAliveService.isServiceRunning
+        if (!isAccessibilityRequired()) {
+            binding.content.materialCardViewAccessibilityInfo.visibility = View.GONE
+            return enabled
+        }
+        binding.content.materialCardViewAccessibilityInfo.visibility = View.VISIBLE
     
         when {
             enabled && running -> {

@@ -70,6 +70,12 @@ class HomeFragment : Fragment(), View.OnClickListener {
     }
 
     private fun checkAccessibilityPermission() {
+        // 无障碍只是侧边栏的保活方式：侧边栏关闭时不提示、不索要，
+        // 核心功能（通知小窗/长按/上滑）不依赖它。
+        if (!sp.getBoolean("show_floating", false)) {
+            binding.materialCardViewAccessibilityInfo.visibility = View.GONE
+            return
+        }
         val enabled = PermissionUtils.isAccessibilitySettingsOn(requireContext())
         val running = KeepAliveService.isServiceRunning
     

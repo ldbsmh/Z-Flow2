@@ -7,7 +7,7 @@
 
     <!--SplashActivity-->
     <string name="privacy_title">隐私政策</string>
-    <string name="privacy_message">现维护者名称：ReLimus\n\n原开发者名称：KindBrave\n\n版本生效日期：2022/8/31\n\n隐私政策版本：1\n\n欢迎你使用Z-Flow，Z-Flow非常重视用户的隐私，Z-Flow本体不会收集、存储、上传任何用户信息。\n\n请仔细阅读并理解以下内容，如果你不同意Z-Flow的隐私政策或者对Z-Flow的隐私政策有疑问，请不要使用Z-Flow。\n\n1.Z-Flow本体\n为了保证Z-Flow的正常运行，Z-Flow需要申请以下可能涉及隐私的权限：\n\t1)无障碍权限\n\t\t无障碍权限用于侧边栏的展示等功能，主要利用其高保活能力特性，Z-Flow没有使用无障碍权限对系统、用户进行任何监控。\n\t2)通知使用权限\n\t\t通知使用权是可选权限，即你可以根据自己的情况选择授权或者不授权。通知使用权用户接管通知以对通知添加“小窗打开”功能，Z-Flow虽然获取到了通知内容，但是没有对其进行任何分析、存储、上传。</string>
+    <string name="privacy_message">现维护者名称：ReLimus\n\n原开发者名称：KindBrave\n\n版本生效日期：2026/12/26\n\n隐私政策版本：2\n\n欢迎你使用Z-Flow，Z-Flow非常重视用户的隐私，Z-Flow本体不会收集、存储、上传任何用户信息。\n\n请仔细阅读并理解以下内容，如果你不同意Z-Flow的隐私政策或者对Z-Flow的隐私政策有疑问，请不要使用Z-Flow。\n\n1.Z-Flow本体\n以下权限仅在对应功能开启时才需要，默认不申请：\n\t1)无障碍权限（可选）\n\t\t仅当你打开全局侧边栏并选择无障碍保活时才需要，用于侧边栏展示与保活；不打开侧边栏时不需要，Z-Flow不会通过无障碍收集任何信息，也不会监控系统或用户。\n\t2)通知权限（可选）\n\t\tZ-Flow不需要通知使用权：通知点击小窗打开由系统界面侧处理，只对你勾选白名单的应用生效。发送通知的权限仅在打开侧边栏并选择前台服务保活时，用于显示常驻保活通知。</string>
     <string name="agree">同意</string>
     <string name="reject">拒绝</string>
 
@@ -34,12 +34,12 @@
     <!--HomeFragment-->
     <string name="try_to_init_xposed">拥有Xposed后并不能帮助Z-Flow开启小窗，但Z-Flow拥有Xposed后可以阻止应用从小窗中跳出为全屏。使用Xposed，需要您去Xposed管理应用（如Lsposed）中为Z-Flow勾选”系统框架“并重启设备</string>
     <string name="xposed_start_short">Xposed存在</string>
-    <string name="home_accessibility_warn_message">当前保活模式为无障碍服务，所以需要开启无障碍服务才可以正常运行。如果在你的设备上无障碍服务有问题或者你不想使用无障碍模式，可以去设置中切换保活模式</string>
+    <string name="home_accessibility_warn_message">侧边栏已打开且保活模式为无障碍，需要开启无障碍服务侧边栏才能常驻。核心功能不依赖无障碍；不想使用无障碍时可以关闭侧边栏，或在设置中切换为前台服务保活。</string>
     <string name="go_to_start_accessibility">开启无障碍</string>
     <string name="go_to_change_service_type">去切换保活服务类型</string>
 
     <!--accessibility_config.xml-->
-    <string name="accessibility_desc">Z-Flow保活服务。该服务可以保证Z-Flow的后台存活。Z-Flow不会通过该服务收集任何信息。</string>
+    <string name="accessibility_desc">Z-Flow 侧边栏保活服务。仅在打开全局侧边栏并选择无障碍保活时运行，用于侧边栏展示与后台存活。Z-Flow 不会通过该服务收集任何信息。</string>
 
     <!--ChooseAppFloatingView-->
     <string name="request_overlay_permission_fail">无法跳转到设置界面，请手动前往设置开启Z-Flow的“显示在其他应用界面的上层”权限</string>
@@ -60,7 +60,7 @@
     <string name="module_status_engine_not_ready">小窗引擎已响应但尚未就绪，请稍后重试</string>
     <string name="module_status_xposed_active_engine_offline">Xposed 已激活，引擎未连接（请确认勾选系统框架并重启）</string>
     <string name="xposed_start">Xposed存在，请注意勾选系统框架并重启</string>
-    <string name="permission_info">为了保证软件的正常运行，Z-Flow需要申请以下权限。其中，Xposed权限可以防止小窗中的应用跳出到全屏；无障碍权限用于保证Z-Flow的存活；叠加窗口权限用于展示小窗界面；通知使用权用于打开通知应用的小窗。</string>
+    <string name="permission_info">核心功能需要 Xposed 与悬浮窗权限。无障碍仅在打开侧边栏并选择无障碍保活时才需要，默认不申请；侧边栏关闭时不需要无障碍、也不需要前台保活。通知小窗不需要通知使用权。</string>
     <string name="accessibility_no_start">（可选）点击申请无障碍权限</string>
     <string name="accessibility_start">无障碍服务已经运行</string>
     <string name="overlay_no_start">点击申请叠加窗口权限</string>
@@ -94,7 +94,7 @@
     <string name="switch_hide_recent">从最近任务隐藏</string>
     <string name="switch_hide_recent_summary">在Z-Flow中从多任务隐藏。划掉Z-Flow再重新进入即可生效</string>
     <string name="service_type_title">保活服务类型</string>
-    <string name="service_type_summary">默认为无障碍。如果无障碍在你的设备上有问题，可以选择前台通知。切换到前台通知时，请确保无障碍处于关闭状态。如果无障碍在你的设备上运行正常，请不要选择前台通知</string>
+    <string name="service_type_summary">仅侧边栏需要保活，默认无障碍但打开侧边栏时才申请；侧边栏关闭时两种保活都不运行。无障碍有问题时可改前台服务（会有常驻通知），切换到前台服务时请确保无障碍处于关闭状态。</string>
     <string name="preference_reset_overlay_setting">重置侧边栏位置</string>
     <string name="preference_reset_overlay_setting_summary">把记住的侧边栏纵向位置恢复默认。侧边栏跑到屏幕外或卡在异常位置时可用</string>
 
@@ -152,7 +152,7 @@
     <!--NotificationService.kt-->
 
     <!--SettingFragment-->
-    <string name="require_accessibility">请授权无障碍权限</string>
+    <string name="require_accessibility">侧边栏需要无障碍保活，请授权无障碍权限</string>
     <string name="reset_success">重置成功，部分设置重启Z-Flow后生效</string>
 
     <!--QuickStartTileService-->
@@ -219,4 +219,6 @@
     <string name="label_trusted_callers">受信任外部调用者</string>
     <string name="preference_trusted_callers">受信任外部调用者</string>
     <string name="preference_trusted_callers_summary">勾选的应用可通过 Z-Flow 的能力接口领取小窗启动令牌（如配合 GestureEVO 等手势工具）</string>
+    <string name="sidebar_requires_accessibility">侧边栏需要无障碍保活，请开启无障碍服务</string>
+    <string name="sidebar_not_enabled">请先在设置中打开全局侧边栏</string>
 </resources>

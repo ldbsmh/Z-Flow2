@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 启动页：隐私协议确认 → 启动常驻服务 → 检查悬浮窗权限 → 进入主界面。
+ * 启动页：隐私协议确认 → 按需恢复侧边栏保活 → 检查悬浮窗权限 → 进入主界面。
  *
  * 相比旧实现的两处修正：
  * 1. 后台延时任务跑在 lifecycleScope 里，Activity 销毁（比如用户立刻返回）
@@ -68,8 +68,10 @@ class SplashActivity : AppCompatActivity() {
     private fun toCheckPermission() {
         // 权限检查会读 SharedPreferences 并启动服务，放在后台执行避免掉帧
         lifecycleScope.launch {
-            // 服务启动必须在主线程（会绑定 Activity 的过程），但异常要吞掉
-            if (viewModel.getIntSp("service_type", KeepAliveService.SERVICE_TYPE) ==
+            // 侧边栏关闭时不保活、不启动前台服务；只有侧边栏已打开且
+            // 前台保活模式才恢复。服务启动异常要吞掉（见下）。
+            if (viewModel.getBooleanSp("show_floating", false) &&
+                viewModel.getIntSp("service_type", KeepAliveService.SERVICE_TYPE) ==
                 ForegroundService.SERVICE_TYPE && !ForegroundService.isRunning
             ) {
                 startForegroundServiceSafely()

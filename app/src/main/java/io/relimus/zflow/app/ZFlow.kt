@@ -15,7 +15,7 @@ class ZFlow : Application() {
 
     companion object {
         const val PACKAGE_NAME = "io.relimus.zflow"
-        const val VERSION_PRIVACY = 1
+        const val VERSION_PRIVACY = 2
         const val APP_SETTINGS_NAME = "app_settings"
 
         // ===== 兼容性修复开关 =====

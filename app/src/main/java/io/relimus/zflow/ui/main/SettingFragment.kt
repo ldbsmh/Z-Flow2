@@ -22,7 +22,6 @@ import io.relimus.zflow.service.ForegroundService
 import io.relimus.zflow.service.KeepAliveService
 import io.relimus.zflow.ui.choose_apps.ChooseAppsActivity
 import io.relimus.zflow.ui.choose_apps.ChooseAppsViewModel
-import io.relimus.zflow.ui.permission.PermissionActivity
 import io.relimus.zflow.ui.radial_area.RadialTriggerAreaActivity
 import io.relimus.zflow.ui.view.IntegerSimpleMenuPreference
 import io.relimus.zflow.utils.PermissionUtils
@@ -83,7 +82,6 @@ class SettingFragment : PreferenceFragmentCompat(), Preference.OnPreferenceClick
 
             KEY_KEEPALIVE -> {
                 findPreference<IntegerSimpleMenuPreference>("service_type")!!.onPreferenceChangeListener = this
-                findPreference<SwitchPreference>("notify_freeform")!!.onPreferenceChangeListener = this
                 findPreference<Preference>("notification_freeform_apps")!!.onPreferenceClickListener = this
             }
 
@@ -127,9 +125,14 @@ class SettingFragment : PreferenceFragmentCompat(), Preference.OnPreferenceClick
     private fun updateKeepAliveSummary() {
         val serviceType = sp.getInt("service_type", KeepAliveService.SERVICE_TYPE)
         val typeStr = if (serviceType == KeepAliveService.SERVICE_TYPE) "无障碍" else "前台服务"
+        val sidebar = sp.getBoolean("show_floating", false)
         val notify = sp.getBoolean("notify_freeform", true)
         findPreference<Preference>(KEY_KEEPALIVE)?.summary =
-            "保活：$typeStr | 通知小窗：${if (notify) "开" else "关"}"
+            if (sidebar) {
+                "侧边栏保活：$typeStr | 通知小窗：${if (notify) "开" else "关"}"
+            } else {
+                "侧边栏关，不保活 | 通知小窗：${if (notify) "开" else "关"}"
+            }
     }
 
     private fun updateAdvancedSummary() {
@@ -249,10 +252,19 @@ class SettingFragment : PreferenceFragmentCompat(), Preference.OnPreferenceClick
     override fun onPreferenceChange(preference: Preference, newValue: Any): Boolean {
         when (preference.key) {
             "service_type" -> {
+                // 保活方式只服务侧边栏：侧边栏关闭时切换模式不索要任何权限、
+                // 不启动任何保活服务，打开侧边栏时再按所选模式检查。
+                val sidebarOn = sp.getBoolean("show_floating", false)
                 when (newValue as Int) {
                     KeepAliveService.SERVICE_TYPE -> {
-                        if (PermissionUtils.isAccessibilitySettingsOn(requireContext())) {
-                            requireContext().stopService(Intent(requireContext(), ForegroundService::class.java))
+                        if (!sidebarOn) {
+                            requireContext().stopService(
+                                Intent(requireContext(), ForegroundService::class.java)
+                            )
+                        } else if (PermissionUtils.isAccessibilitySettingsOn(requireContext())) {
+                            requireContext().stopService(
+                                Intent(requireContext(), ForegroundService::class.java)
+                            )
                             if (!KeepAliveService.isServiceRunning) {
                                 Toast.makeText(
                                     requireContext(),
@@ -261,15 +273,27 @@ class SettingFragment : PreferenceFragmentCompat(), Preference.OnPreferenceClick
                                 ).show()
                             }
                         } else {
+                            Toast.makeText(
+                                requireContext(),
+                                getString(R.string.sidebar_requires_accessibility),
+                                Toast.LENGTH_SHORT
+                            ).show()
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            Toast.makeText(requireContext(), "请开启无障碍服务", Toast.LENGTH_SHORT).show()
                             return false
                         }
                     }
 
                     ForegroundService.SERVICE_TYPE -> {
-                        if (!PermissionUtils.isAccessibilitySettingsOn(requireContext())) {
-                            requireContext().startForegroundService(Intent(requireContext(), ForegroundService::class.java))
+                        if (!sidebarOn) {
+                            // 侧边栏关：只记录选择，不启动前台服务、不索要通知权限。
+                            // 无障碍服务若已连接，会按新模式自行 detach 保活层。
+                        } else if (!PermissionUtils.isAccessibilitySettingsOn(requireContext())) {
+                            // 前台保活的常驻通知可见性需要 POST_NOTIFICATIONS，
+                            // 只在此时（打开侧边栏走前台保活）索要。
+                            PermissionUtils.checkPostNotificationPermission(requireActivity())
+                            requireContext().startForegroundService(
+                                Intent(requireContext(), ForegroundService::class.java)
+                            )
                         } else {
                             Toast.makeText(requireContext(), "请先关闭无障碍服务", Toast.LENGTH_SHORT).show()
                             return false
@@ -280,12 +304,16 @@ class SettingFragment : PreferenceFragmentCompat(), Preference.OnPreferenceClick
 
             "show_floating" -> {
                 if (newValue as Boolean) {
+                    // 打开侧边栏时才检查保活权限，默认不索要。
                     when (sp.getInt("service_type", KeepAliveService.SERVICE_TYPE)) {
                         KeepAliveService.SERVICE_TYPE -> {
                             if (!PermissionUtils.isAccessibilitySettingsOn(requireContext())) {
-                                Toast.makeText(requireContext(), "需要无障碍服务", Toast.LENGTH_SHORT).show()
-                                startActivity(Intent(requireContext(), PermissionActivity::class.java))
-                                requireActivity().finish()
+                                Toast.makeText(
+                                    requireContext(),
+                                    getString(R.string.sidebar_requires_accessibility),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                                 return false
                             }
                             if (!KeepAliveService.isServiceRunning) {
@@ -295,19 +323,26 @@ class SettingFragment : PreferenceFragmentCompat(), Preference.OnPreferenceClick
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
+                            // 已连接的无障碍服务监听 show_floating 变化后自行 attach。
                         }
 
                         ForegroundService.SERVICE_TYPE -> {
-                            requireContext().startForegroundService(Intent(requireContext(), ForegroundService::class.java))
+                            PermissionUtils.checkPostNotificationPermission(requireActivity())
+                            requireContext().startForegroundService(
+                                Intent(requireContext(), ForegroundService::class.java)
+                            )
                         }
                     }
+                } else {
+                    // 关闭侧边栏：停止前台保活；无障碍服务监听变化后 detach
+                    // 侧边栏与保活层（不 disableSelf，不替用户关系统开关）。
+                    requireContext().stopService(
+                        Intent(requireContext(), ForegroundService::class.java)
+                    )
                 }
             }
-
-            "notify_freeform" -> {
-                // 通知接管由 SystemUI 侧 hook 实现，无需通知使用权
-                PermissionUtils.checkPostNotificationPermission(requireActivity())
-            }
+            // notify_freeform 不在此处理：通知接管由 SystemUI 侧 hook 实现，
+            // 无需通知使用权，也无需 POST_NOTIFICATIONS，不索要任何权限。
         }
         return true
     }

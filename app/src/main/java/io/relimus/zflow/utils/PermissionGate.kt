@@ -1,14 +1,33 @@
 package io.relimus.zflow.utils
 
 /**
- * 权限页放行判定的纯逻辑。
+ * 权限页放行与侧边栏保活判定的纯逻辑。
  *
- * 旧实现只看 Xposed + 悬浮窗，完全忽略无障碍状态：默认的无障碍保活模式下
- * 没开无障碍也能放行进主界面，悬浮球随后静默不工作。
- * 但前台服务模式本就不需要无障碍，不能一刀切拦截，故由调用方传入
- * [accessibilityRequired]（当前服务类型是否依赖无障碍）。
+ * 无障碍与前台服务都只是侧边栏的保活方式：核心 Hook 跑在
+ * SystemUI / Launcher / system_server，请求接收器是静态声明可冷启动，
+ * Provider 查询可唤醒进程。因此侧边栏关闭时两者都不需要，
+ * 默认不索要无障碍；只有用户打开侧边栏且选择无障碍保活时，
+ * 无障碍才成为必需项。
  */
 object PermissionGate {
+
+    /** 无障碍是否必需：侧边栏已打开且保活模式为无障碍时才必需。 */
+    fun accessibilityRequired(
+        sidebarEnabled: Boolean,
+        accessibilityMode: Boolean,
+    ): Boolean = sidebarEnabled && accessibilityMode
+
+    /** 是否应运行无障碍保活（挂侧边栏与保活层）。 */
+    fun shouldRunAccessibilityKeepAlive(
+        sidebarEnabled: Boolean,
+        accessibilityMode: Boolean,
+    ): Boolean = sidebarEnabled && accessibilityMode
+
+    /** 是否应运行前台服务保活。 */
+    fun shouldRunForegroundKeepAlive(
+        sidebarEnabled: Boolean,
+        foregroundMode: Boolean,
+    ): Boolean = sidebarEnabled && foregroundMode
 
     fun canProceed(
         xposedActive: Boolean,

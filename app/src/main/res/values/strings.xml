@@ -5,13 +5,13 @@
     <string name="done">Done</string>
     <string name="xposed_description">An Xposed module that lets apps run in freeform mode</string>
     <string name="privacy_title">Privacy Policy</string>
-    <string name="privacy_message">现维护者名称：ReLimus\n\n原开发者名称：KindBrave\n\n版本生效日期：2022/8/31\n\n隐私政策版本：1\n\n欢迎你使用Z-Flow，Z-Flow非常重视用户的隐私，Z-Flow本体不会收集、存储、上传任何用户信息。\n\n请仔细阅读并理解以下内容，如果你不同意Z-Flow的隐私政策或者对Z-Flow的隐私政策有疑问，请不要使用Z-Flow。\n\n1.Z-Flow本体\n为了保证Z-Flow的正常运行，Z-Flow需要申请以下可能涉及隐私的权限：\n\t1)无障碍权限\n\t\t无障碍权限用于侧边栏的展示等功能，主要利用其高保活能力特性，Z-Flow没有使用无障碍权限对系统、用户进行任何监控。\n\t2)通知使用权限\n\t\t通知使用权是可选权限，即你可以根据自己的情况选择授权或者不授权。通知使用权用户接管通知以对通知添加“小窗打开”功能，Z-Flow虽然获取到了通知内容，但是没有对其进行任何分析、存储、上传。</string>
+    <string name="privacy_message">现维护者名称：ReLimus\n\n原开发者名称：KindBrave\n\n版本生效日期：2026/12/26\n\n隐私政策版本：2\n\n欢迎你使用Z-Flow，Z-Flow非常重视用户的隐私，Z-Flow本体不会收集、存储、上传任何用户信息。\n\n请仔细阅读并理解以下内容，如果你不同意Z-Flow的隐私政策或者对Z-Flow的隐私政策有疑问，请不要使用Z-Flow。\n\n1.Z-Flow本体\n以下权限仅在对应功能开启时才需要，默认不申请：\n\t1)无障碍权限（可选）\n\t\t仅当你打开全局侧边栏并选择无障碍保活时才需要，用于侧边栏展示与保活；不打开侧边栏时不需要，Z-Flow不会通过无障碍收集任何信息，也不会监控系统或用户。\n\t2)通知权限（可选）\n\t\tZ-Flow不需要通知使用权：通知点击小窗打开由系统界面侧处理，只对你勾选白名单的应用生效。发送通知的权限仅在打开侧边栏并选择前台服务保活时，用于显示常驻保活通知。</string>
     <string name="reject">Reject</string>
     <string name="agree">Agree</string>
     <string name="settings">Settings</string>
     <string name="try_to_init_xposed">Having Xposed does not help Z-Flow to open freeform, but Z-Flow can prevent the application from jumping out of the freeform to full screen after having Xposed. To use Xposed, you need to go to the Xposed management application (such as Lsposed) to check the \"system framework\" for the Z-Flow and restart the device</string>
     <string name="xposed_start_short">Xposed exists</string>
-    <string name="accessibility_desc">Z-Flow keep alive service. This service can ensure the background survival of Z-Flow. Z-Flow does not collect any information through this service.</string>
+    <string name="accessibility_desc">Z-Flow sidebar keep-alive service. It only runs when the global sidebar is on and accessibility keep-alive is selected, for sidebar display and background survival. Z-Flow does not collect any information through this service.</string>
     <string name="request_overlay_permission_fail">Unable to jump to the settings interface, please manually go to the settings to enable the \"display on top of other application interfaces\" permission of the Z-Flow</string>
     <string name="request_overlay_permission">Please select the Z-Flow to enable the permission of \"display in the upper layer of other application interface\"</string>
     <string name="reset_success">Reset Successful,Some settings take effect after restarting Z-Flow</string>
@@ -25,7 +25,7 @@
     <string name="module_status_engine_not_ready">Window engine responded but is not ready yet, retry shortly</string>
     <string name="module_status_xposed_active_engine_offline">Xposed active, engine not connected (check system framework scope and restart)</string>
     <string name="xposed_start">Xposed exists, please check the system framework and restart</string>
-    <string name="permission_info">In order to ensure the normal operation of the software, Z-Flow needs to apply for the following permissions. Among them, the Xposed permission can prevent the application in the freeform from jumping out to the full screen; the accessibility permission is used to ensure the survival of the Z-Flow; the overlay window permission is used to display the freeform interface; notification The usage rights are used to open the freeform of the notification app.</string>
+    <string name="permission_info">Core features need Xposed and overlay permission. Accessibility is only needed when the sidebar is on and accessibility keep-alive is selected; it is not requested by default. With the sidebar off, neither accessibility nor foreground keep-alive is needed. Notification freeform does not need notification access.</string>
     <string name="accessibility_no_start">(Optional) Click to apply for accessibility</string>
     <string name="accessibility_start">Accessibility services are already running</string>
     <string name="overlay_no_start">Click to apply for overlay window permissions</string>
@@ -65,7 +65,7 @@
     <string name="choose_all">Choose All</string>
     <string name="choose_all_cancel">Deselect All</string>
     <string name="label_sort_apps">Quick app sorting</string>
-    <string name="require_accessibility">Please grant accessibility permission</string>
+    <string name="require_accessibility">The sidebar needs accessibility keep-alive; please grant accessibility permission</string>
     <string name="choose_freeform_app">Choose a freeform app</string>
 
     <string name="fenshen">User</string>
@@ -74,8 +74,8 @@
     <string name="foreground_notification_title">Z-Flow is running in the background</string>
     <string name="foreground_notification_text">Click to open sidebar</string>
     <string name="service_type_title">Keep alive service type</string>
-    <string name="service_type_summary">Accessibility by default. If accessibility is a problem on your device, you can select foreground notifications. When switching to foreground notifications, make sure accessibility is turned off. If accessibility works fine on your device, do not select foreground notifications</string>
-    <string name="home_accessibility_warn_message">The current keep-alive mode is the accessibility service, so the accessibility service needs to be enabled to run normally. If you have problems with accessibility services on your device or you do not want to use accessibility mode, you can switch to keep-alive mode in settings</string>
+    <string name="service_type_summary">Keep-alive is only for the sidebar. Accessibility is the default but is only requested when you turn the sidebar on; with the sidebar off neither keep-alive runs. If accessibility is a problem on your device, select foreground service (shows an ongoing notification) and make sure accessibility is turned off.</string>
+    <string name="home_accessibility_warn_message">The sidebar is on and keep-alive mode is accessibility, so the accessibility service must be enabled for the sidebar to stay resident. Core features do not depend on accessibility; turn the sidebar off or switch to foreground keep-alive in settings if you do not want accessibility.</string>
     <string name="go_to_start_accessibility">Turn on accessibility</string>
     <string name="go_to_change_service_type">Go to switch keep-alive service type</string>
     <string name="accessibility_no_start_home">Click to apply for accessibility</string>
@@ -154,4 +154,6 @@
     <string name="label_trusted_callers">受信任外部调用者</string>
     <string name="preference_trusted_callers">受信任外部调用者</string>
     <string name="preference_trusted_callers_summary">勾选的应用可通过 Z-Flow 的能力接口领取小窗启动令牌（如配合 GestureEVO 等手势工具）</string>
+    <string name="sidebar_requires_accessibility">The sidebar needs accessibility keep-alive; please enable the accessibility service</string>
+    <string name="sidebar_not_enabled">Please turn on the global sidebar in settings first</string>
 </resources>
