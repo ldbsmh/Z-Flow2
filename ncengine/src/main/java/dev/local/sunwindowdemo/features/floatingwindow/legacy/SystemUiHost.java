@@ -39,7 +39,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     String notificationBackendState(){return backendState;}
     /** 前台任务的 (包名,userId) 二元组；userId=-1 表示读不到。taskId/windowingMode 只进诊断日志。 */
     record ForegroundApp(String pkg,int userId,int taskId,int windowingMode){}
-    private volatile String lastForegroundDiagnostics="fgTasks=[] active=-1 pinned=[]";
+    private volatile String lastForegroundDiagnostics="fgTasks=not-sampled fgRaw=-1 active=-1 pinned=[]";
     String notificationForegroundDiagnostics(){return lastForegroundDiagnostics;}
     /**
      * 当前全屏前台应用，移植上游 SystemUiHost.notificationForegroundPackage：
@@ -50,29 +50,42 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
      * 主 QQ 通知不能只比包名误判 foreground-same（真机 2026-12-25）。
      * 不要改回按 windowingMode 反射跳过所有 freeform/pinned 任务的自创判定：
      * windowingMode 在这里只读进诊断日志，不参与判定。
+     * 任务窗口取 10 而非上游的 3：Z-Flow 多个迷你窗并存时 active+多个
+     * pinned 可能占满前 3 个，全屏前台在第 4 个之后，取 3 会误报前台
+     * 未知走原生；语义仍是「第一个非自家小窗任务」，只是看得更远。
+     * 诊断串带 fgRaw（getRunningTasks 原始返回数）与异常类名，区分
+     * 「真的返回空」和「没采样/抛异常」；读不到仍返回 null 走原生，
+     * foreground-same 语义不放松。
      */
     ForegroundApp notificationForeground(){
         try{
             // A normal window and a mini window can both sit above the fullscreen app.
-            var tasks=getSystemService(android.app.ActivityManager.class).getRunningTasks(3);
+            var tasks=getSystemService(android.app.ActivityManager.class).getRunningTasks(10);
+            int raw=tasks==null?0:tasks.size();
             StringBuilder diag=new StringBuilder("fgTasks=[");
             ForegroundApp foreground=null;
-            for(var task:tasks){
+            int shown=0;
+            if(tasks!=null)for(var task:tasks){
                 if(task.topActivity==null)continue;
                 String pkg=task.topActivity.getPackageName();
                 int userId=taskUserId(task);
                 int mode=taskWindowingMode(task);
-                if(diag.charAt(diag.length()-1)!='[')diag.append(',');
-                diag.append(pkg).append('#').append(task.taskId)
-                    .append("/u").append(userId).append("/m").append(mode);
+                if(shown<5){
+                    if(shown>0)diag.append(',');
+                    diag.append(pkg).append('#').append(task.taskId)
+                        .append("/u").append(userId).append("/m").append(mode);
+                    shown++;
+                }
                 if(foreground==null&&!(task.taskId>0&&(task.taskId==activeTask||pinnedTasks.contains(task.taskId))))
                     foreground=new ForegroundApp(pkg,userId,task.taskId,mode);
             }
-            lastForegroundDiagnostics=diag.append("] active=").append(activeTask)
+            lastForegroundDiagnostics=diag.append("] fgRaw=").append(raw)
+                .append(" active=").append(activeTask)
                 .append(" pinned=").append(pinnedTasks).toString();
             return foreground;
         }catch(RuntimeException unavailable){
-            lastForegroundDiagnostics="fgTasks=unavailable active="+activeTask+" pinned="+pinnedTasks;
+            lastForegroundDiagnostics="fgTasks=unavailable:"+unavailable.getClass().getSimpleName()
+                +" fgRaw=-1 active="+activeTask+" pinned="+pinnedTasks;
             return null;
         }
     }

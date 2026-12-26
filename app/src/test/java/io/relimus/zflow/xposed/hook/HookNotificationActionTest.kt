@@ -106,13 +106,44 @@ class HookNotificationActionTest {
         assertEquals("foreground-same", handoff(foregroundReason = "foreground-same"))
     }
 
-    @Test fun summaryCallAlarmAndFullscreenKeepNativeHandling() {
+    @Test fun summaryCallAndFullscreenKeepNativeHandling() {
         assertFalse(contentLaunch(flags = Notification.FLAG_GROUP_SUMMARY))
         assertFalse(contentLaunch(category = Notification.CATEGORY_CALL))
-        assertFalse(contentLaunch(category = Notification.CATEGORY_ALARM))
         assertFalse(contentLaunch(hasFullScreenIntent = true))
         // 普通分类不受影响
         assertTrue(contentLaunch(category = Notification.CATEGORY_MESSAGE))
+    }
+
+    /**
+     * category=alarm 放行（刻意偏离上游）：白名单已在就绪门先行判定，
+     * 普通推送滥用 alarm 类别（2026-12-26 起点读书真机现场，其余子条件
+     * 全过只被 category=alarm 拦）不该拦用户显式 opt-in 的应用；
+     * category=call 仍原生（来电接听流程敏感）。
+     */
+    @Test fun alarmCategoryWhitelistedAppIsEligible() {
+        assertTrue(contentLaunch(category = Notification.CATEGORY_ALARM))
+        assertTrue(
+            contentLaunch(
+                flags = Notification.FLAG_AUTO_CANCEL,
+                category = Notification.CATEGORY_ALARM,
+            )
+        )
+        assertFalse(contentLaunch(category = Notification.CATEGORY_CALL))
+    }
+
+    /**
+     * 预热重试节奏：前段密、后段 30 秒兜底、有限次放弃。
+     * 旧版拿到 Context 只发一次预热，Provider 未起时刷新失败后无人重试，
+     * 重启后第一击 switch-cold（2026-12-26 现场）。
+     */
+    @Test fun prewarmRetriesUntilWarmWithBackoff() {
+        assertEquals(0L, HookNotificationAction.prewarmDelayMillis(0))
+        assertEquals(500L, HookNotificationAction.prewarmDelayMillis(1))
+        assertEquals(13_000L, HookNotificationAction.prewarmDelayMillis(7))
+        assertEquals(30_000L, HookNotificationAction.prewarmDelayMillis(8))
+        assertEquals(30_000L, HookNotificationAction.prewarmDelayMillis(27))
+        assertNull(HookNotificationAction.prewarmDelayMillis(28))
+        assertNull(HookNotificationAction.prewarmDelayMillis(-1))
     }
 
     @Test fun foregroundNotificationsKeepNativeNavigation() {
