@@ -1214,6 +1214,10 @@ final class WindowEngine {
             ComponentName component=(ComponentName)a.field(target,"realActivity");
             if(component==null||!Wire.allowedPackage(component.getPackageName())
                 ||Wire.PKG.equals(component.getPackageName()))return null;
+            // Z-Flow deliberately sends ordinary cross-app links native fullscreen
+            // (nativeLinkOptions); only follow same-app hops such as Splash -> main,
+            // which is the launch chain a notification window must survive.
+            if(!component.getPackageName().equals(s.pkg))return null;
             if(!forwarding&&keepNativeForeground(launchForeground.get(),target,
                 (String)a.field(requestActivity,"packageName"),
                 (Integer)a.field(target,"mUserId"),a.call(target,"getDisplayContent")))return null;
