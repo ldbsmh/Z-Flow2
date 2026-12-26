@@ -28,6 +28,25 @@ public class LaunchCoverFlowTest {
     }
 
     @Test
+    public void targetHopResetsQuietWindow() {
+        LaunchCoverFlow flow = new LaunchCoverFlow(0);
+        Object splash = new Object(), main = new Object();
+        flow.target(splash, 100);
+        assertFalse(flow.ready(true, 500));
+        // Splash 跳主 Activity：新目标重新计时，遮罩不能在主页面稳定前淡出
+        flow.target(main, 900);
+        assertFalse("跳目标后重新计时", flow.ready(true, 1500));
+        assertFalse(flow.ready(true, 2499));
+        assertTrue(flow.ready(true, 2500));
+        // 同一目标重复上报不重置
+        LaunchCoverFlow same = new LaunchCoverFlow(0);
+        same.target(main, 100);
+        assertFalse(same.ready(true, 500));
+        same.target(main, 900);
+        assertTrue("同目标不重置静默窗口", same.ready(true, 1500));
+    }
+
+    @Test
     public void notDrawnNeverReady() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
         assertFalse(flow.ready(false, 4000));

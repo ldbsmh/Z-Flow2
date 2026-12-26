@@ -82,6 +82,17 @@ public class WindowPolicyTest {
     }
 
     @Test
+    public void ownedLaunch() {
+        assertTrue(WindowPolicy.ownedLaunch(10123, 10123, 0, 0, true, true));
+        assertTrue("分身同用户", WindowPolicy.ownedLaunch(99910123, 99910123, 999, 999, true, true));
+        assertFalse("UID 不同", WindowPolicy.ownedLaunch(10124, 10123, 0, 0, true, true));
+        assertFalse("同包不同用户", WindowPolicy.ownedLaunch(10123, 10123, 999, 0, true, true));
+        assertFalse("目标无 display", WindowPolicy.ownedLaunch(10123, 10123, 0, 0, false, true));
+        assertFalse("display 不兼容", WindowPolicy.ownedLaunch(10123, 10123, 0, 0, true, false));
+        assertFalse("系统 UID 不算 owner", WindowPolicy.ownedLaunch(1000, 1000, 0, 0, true, true));
+    }
+
+    @Test
     public void sameWindowCaller() {
         assertTrue(WindowPolicy.sameWindowCaller(10123, 10123, 10123, "com.a", "com.a"));
         assertTrue("realCallingUid 未知时放行", WindowPolicy.sameWindowCaller(10123, -1, 10123, "com.a", "com.a"));

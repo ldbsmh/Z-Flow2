@@ -37,13 +37,52 @@ final class ShareWindow {
         return copy;
     }
     static boolean installerIntent(Intent intent){
-        return intent!=null&&("application/vnd.android.package-archive".equalsIgnoreCase(intent.getType())
-            ||"android.intent.action.INSTALL_PACKAGE".equals(intent.getAction())
-            ||"android.content.pm.action.CONFIRM_INSTALL".equals(intent.getAction()));
+        if(intent==null)return false;
+        String action=intent.getAction();
+        // Sharing an APK file does not ask the receiving app to install it.
+        if(Intent.ACTION_SEND.equals(action)||Intent.ACTION_SEND_MULTIPLE.equals(action))return false;
+        return "application/vnd.android.package-archive".equalsIgnoreCase(intent.getType())
+            ||"android.intent.action.INSTALL_PACKAGE".equals(action)
+            ||"android.content.pm.action.CONFIRM_INSTALL".equals(action);
+    }
+    /** System interactions that must keep their native fullscreen presentation (upstream set). */
+    static boolean nativeFullscreenIntent(Intent intent){
+        if(intent==null)return false;
+        String action=intent.getAction();
+        return installerIntent(intent)||action!=null&&(action.startsWith("android.settings.")
+            ||"android.content.pm.action.REQUEST_PERMISSIONS".equals(action)
+            ||"android.app.action.CONFIRM_DEVICE_CREDENTIAL".equals(action)
+            ||"android.app.action.CONFIRM_DEVICE_CREDENTIAL_WITH_USER".equals(action)
+            ||Intent.ACTION_OPEN_DOCUMENT.equals(action)||Intent.ACTION_OPEN_DOCUMENT_TREE.equals(action)
+            ||Intent.ACTION_CREATE_DOCUMENT.equals(action)||Intent.ACTION_GET_CONTENT.equals(action)
+            ||Intent.ACTION_PICK.equals(action)||Intent.ACTION_PICK_ACTIVITY.equals(action)
+            ||"android.provider.action.PICK_IMAGES".equals(action));
     }
     static boolean eligibleIntent(Intent intent){
         if(intent==null||installerIntent(intent)||intent.hasCategory(Intent.CATEGORY_HOME))return false;
         return Intent.ACTION_SEND.equals(intent.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction());
+    }
+    /**
+     * Upstream eligibility for following a launch chain out of a managed window:
+     * ordinary app starts qualify, native system interactions and dial/call do not.
+     * Deliberately separate from eligibleIntent: prepareShare stays SEND-only.
+     */
+    static boolean linkedEligibleIntent(Intent intent){
+        if(intent==null||nativeFullscreenIntent(intent))return false;
+        String action=intent.getAction();
+        if(intent.hasCategory(Intent.CATEGORY_HOME)||Intent.ACTION_CHOOSER.equals(action)
+            ||Intent.ACTION_DIAL.equals(action)||Intent.ACTION_CALL.equals(action)
+            ||"android.intent.action.CALL_EMERGENCY".equals(action)||"android.intent.action.CALL_PRIVILEGED".equals(action)
+            ||"android.intent.action.UNINSTALL_PACKAGE".equals(action))return false;
+        String scheme=intent.getData()==null?null:intent.getData().getScheme();
+        return !"tel".equalsIgnoreCase(scheme)&&!"voicemail".equalsIgnoreCase(scheme);
+    }
+    /** Automatic sharing must not override an explicit task/fragment destination. */
+    @android.annotation.SuppressLint({"BlockedPrivateApi","SoonBlockedPrivateApi"})
+    static boolean explicitTask(ActivityOptions options)throws Exception{
+        return options!=null&&((Integer)ActivityOptions.class.getDeclaredMethod("getLaunchTaskId").invoke(options)>=0
+            ||ActivityOptions.class.getDeclaredMethod("getLaunchRootTask").invoke(options)!=null
+            ||ActivityOptions.class.getDeclaredMethod("getLaunchTaskFragmentToken").invoke(options)!=null);
     }
     static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log,
             java.util.List<XposedInterface.HookHandle> rollback){
@@ -74,10 +113,14 @@ final class ShareWindow {
             Method launchParams=a.method(starter,"computeLaunchParams",a.activity,a.activity,a.task);
             handles.add(module.hook(launchParams).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
                 try{
-                    ActivityOptions kept=engine.nativeLinkOptions(chain.getArg(0),chain.getArg(1),chain.getArg(2),
+                    // A start into the managed task itself keeps freeform placement (upstream
+                    // ownedLaunchOptions); only cross-app links out of it go native fullscreen.
+                    ActivityOptions kept=engine.ownedLaunchOptions(chain.getArg(0),chain.getArg(1),chain.getArg(2),
+                        (ActivityOptions)optionsField.get(chain.getThisObject()));
+                    if(kept==null)kept=engine.nativeLinkOptions(chain.getArg(0),chain.getArg(1),chain.getArg(2),
                         (ActivityOptions)optionsField.get(chain.getThisObject()));
                     if(kept!=null)optionsField.set(chain.getThisObject(),kept);
-                }catch(Exception error){log.accept("NATIVE_LINK_OPTIONS_FAILED "+FrameworkAccess.reason(error));}
+                }catch(Exception error){log.accept("OWNED_LAUNCH_OPTIONS_FAILED "+FrameworkAccess.reason(error));}
                 return chain.proceed();
             }));
             if(method.getReturnType()!=int.class)throw new NoSuchMethodException("share start result");
@@ -86,7 +129,8 @@ final class ShareWindow {
             a.method(android.content.pm.PackageManager.class,"getPermissionControllerPackageName");
             a.method(ActivityOptions.class,"fromBundle",Bundle.class);
             a.method(ActivityOptions.class,"getLaunchWindowingMode");a.method(ActivityOptions.class,"setLaunchWindowingMode",int.class);
-            a.method(ActivityOptions.class,"setLaunchTaskId",int.class);
+            a.method(ActivityOptions.class,"setLaunchTaskId",int.class);a.method(ActivityOptions.class,"getLaunchTaskId");
+            a.method(ActivityOptions.class,"getLaunchRootTask");a.method(ActivityOptions.class,"getLaunchTaskFragmentToken");
             a.method(ActivityOptions.class,"setLaunchRootTask",Class.forName("android.window.WindowContainerToken",false,loader));
             a.method(ActivityOptions.class,"setLaunchTaskFragmentToken",android.os.IBinder.class);
             java.lang.reflect.Field starting=a.field(starter,"mStartActivity");

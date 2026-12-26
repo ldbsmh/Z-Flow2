@@ -61,6 +61,12 @@ final class WindowEngine {
     record ShareLaunch(Object request,ActivityOptions options,IBinder lease,Object sourceTask,boolean nativeFullscreen) {}
     private record ShareStarted(Session target,Session displaced,Session previous,java.util.List<Session> previousPinned) {}
     private record ShareReused(Session target) {}
+    /** A verified launch-chain hop out of the active window into another task (upstream SwitchStart). */
+    private record SwitchStart(Session from,Session target,boolean created,long generation) {}
+    /** A start that landed back in the managed task itself; preserve its freeform mode after success. */
+    private record OwnedStart(Session target) {}
+    private volatile SwitchStart pendingStart;
+    private static final int MAX_LINKED_TASKS=8;
     final ThreadLocal<ShareLaunch> shareLaunch=new ThreadLocal<>();
     /** fullscreen: the topmost visible, unmanaged fullscreen app task captured before this start.
      * It equals task when that task holds focus, and differs when a focused floating window covers it. */
@@ -267,6 +273,8 @@ final class WindowEngine {
         WindowSessionState state(){return state;}
         synchronized void advance(WindowSessionState.Event event){state=state.next(event);}
         LaunchCoverFlow launchFlow;
+        /** Launch-chain parent session this window was acquired from (upstream returnTo). */
+        Session returnTo;
         boolean restoreForeground,endOnClose,backRequested,backComplete;
         String recoveryReason;
 
@@ -1073,17 +1081,258 @@ final class WindowEngine {
             return ShareWindow.fullscreenOptions(options);
         }
     }
-    Object shareActivityStarting(Object requestActivity,Object started)throws Exception{
-        ShareLaunch share=shareLaunch.get();
-        if(share==null||share.request!=requestActivity||share.nativeFullscreen||started==null)return null;
-        synchronized(lock){return startShare(requestActivity,started,share);}
+    /** Native system interactions keep their own dialog/picker presentation (upstream). */
+    private boolean nativeWindowRequest(Object request)throws Exception{
+        String pkg=(String)a.field(request,"packageName");
+        Intent intent=(Intent)a.field(request,"intent");
+        return ShareWindow.nativeFullscreenIntent(intent)
+            ||pkg.equals(a.call(context.getPackageManager(),"getPermissionControllerPackageName"));
     }
-    void shareActivityStartResult(Object value,boolean success){
+    /**
+     * Preserve a managed task at native task selection, before a proxy's fullscreen
+     * mode is inherited (upstream ownedLaunchOptions). Without this, a same-task hop
+     * such as Splash -> main activity can drop the task out of freeform and the
+     * session watchdog then restores it fullscreen: the window flashes and expands.
+     */
+    ActivityOptions ownedLaunchOptions(Object request,Object source,Object target,ActivityOptions options)throws Exception{
+        if(request==null||target==null||recovering||lock==null)return null;
+        synchronized(lock){
+            Session owner=sessionFor(target);
+            if(owner==null||owner!=active||owner.state().restoring()||owner.state().closing()
+                ||owner.state().fullTransition()||owner.prioritySuspended||owner.screenSuspended
+                ||owner.state().parked()||!"normal".equals(owner.state().frame())||screenBlocked()
+                ||owner.placement==null||!a.bool(target,"isAttached")||find(owner.taskId)!=target)return null;
+            Intent intent=(Intent)a.field(request,"intent");
+            if(!ShareWindow.linkedEligibleIntent(intent)
+                ||(intent.getFlags()&Intent.FLAG_ACTIVITY_CLEAR_TASK)!=0)return null;
+            if(!WindowPolicy.ownedLaunch(a.integer(request,"getUid"),owner.uid,
+                (Integer)a.field(target,"mUserId"),owner.userId,
+                a.call(target,"getDisplayContent")!=null,
+                a.call(request,"getDisplayContent")==null
+                    ||a.call(request,"getDisplayContent")==a.call(target,"getDisplayContent")))return null;
+            if(options!=null){int mode=(Integer)a.call(options,"getLaunchWindowingMode");if(mode!=0&&mode!=1&&mode!=5)return null;}
+            // Ownership is the exact Task object, never a package/recent-task/time-window guess.
+            log.accept("OWNED_LAUNCH_KEEP task="+owner.taskId+" pkg="+owner.pkg
+                +" sourceOwned="+(source!=null&&sessionFor(a.call(source,"getTask"))!=null));
+            return ShareWindow.launchOptions(options,new Rect(0,0,owner.placement.width(),owner.placement.height()));
+        }
+    }
+    /** Re-assert freeform on the managed task after a same-task hop (upstream preserveOwnedTask). */
+    private void preserveOwnedTask(Session s)throws Exception{
+        if(a.integer(s.task,"getWindowingMode")==5)return;
+        a.call(atm,"deferWindowLayout");
+        try{
+            a.call(s.task,"setWindowingMode",new Class<?>[]{int.class},5);
+            a.call(s.task,"setAlwaysOnTop",new Class<?>[]{boolean.class},true);
+            if(s.placement!=null)a.call(s.task,"setBounds",new Class<?>[]{Rect.class},
+                new Rect(0,0,s.placement.width(),s.placement.height()));
+            a.call(wms,"requestTraversal");
+            log.accept("OWNED_LAUNCH_RESTORED task="+s.taskId+" pkg="+s.pkg);
+        }finally{a.call(atm,"continueWindowLayout");}
+    }
+    /**
+     * Follow only the native same-UID hop from the exact task still entering this
+     * launch chain (upstream continuingShare). Multi-user deviation: the owner may
+     * belong to a clone/work user, so identity is (uid,userId) of the session
+     * itself rather than the current user.
+     */
+    private boolean continuingShare(Session s,Object source,Object request,int realCallingUid)throws Exception{
+        if(s==null||source==null||request==null||s.launchFlow==null
+            ||!s.launchFlow.continuing(SystemClock.elapsedRealtime())||s.uid<10000||realCallingUid!=s.uid
+            ||s.lease==null||s.lease!=uiLease||!s.lease.isBinderAlive()||!uiReady
+            ||a.call(source,"getTask")!=s.task||find(s.taskId)!=s.task||!a.bool(s.task,"isAttached")
+            ||a.integer(s.task,"getWindowingMode")!=5||a.integer(request,"getUid")!=s.uid
+            ||a.integer(source,"getUid")!=s.uid||!s.pkg.equals(a.field(source,"packageName"))
+            ||!s.pkg.equals(a.field(request,"packageName"))
+            ||!WindowPolicy.sameWindowCaller((Integer)a.field(request,"launchedFromUid"),realCallingUid,s.uid,
+                (String)a.field(request,"launchedFromPackage"),s.pkg))return false;
+        Object display=a.call(s.task,"getDisplayContent");
+        return s.uid/100000==s.userId&&(Integer)a.field(s.task,"mUserId")==s.userId
+            &&display!=null&&display==a.call(root,"getDefaultDisplay")
+            &&(Integer)a.field(display,"mDisplayId")==0;
+    }
+    /**
+     * Follow a verified launch-chain hop out of the active window (upstream
+     * activityStarting). A same-task hop preserves freeform in place; a hop into
+     * another task acquires that exact task as a linked window instead of letting
+     * it surface unmanaged fullscreen while the splash task session is recycled.
+     */
+    Object activityStarting(Object source,Object requestActivity,Object started,int flags,int realCallingUid){
+        if(requestActivity==null||started==null||handler==null||lock==null
+            ||(flags&Intent.FLAG_ACTIVITY_CLEAR_TASK)!=0)return null;
+        Session created=null;
+        try{synchronized(lock){
+            ShareLaunch share=shareLaunch.get();
+            if(share!=null&&share.request==requestActivity)
+                return share.nativeFullscreen?null:startShare(requestActivity,started,share);
+            Session s=active;
+            if(s==null||recovering||s.state().restoring()||s.state().closing()
+                ||s.state().fullTransition()||s.screenSuspended||screenBlocked()
+                ||pendingStart!=null||!"normal".equals(s.state().frame()))return null;
+            boolean forwarding=continuingShare(s,source,requestActivity,realCallingUid);
+            if(s.prioritySuspended&&!forwarding){
+                log.accept("LINKED_START_REJECTED task="+s.taskId+" reason=unverified-continuation");return null;
+            }
+            if(forwarding&&priorityState(s)!=0){
+                log.accept("LINKED_START_REJECTED task="+s.taskId+" reason=native-priority");return null;
+            }
+            // Native system interactions keep their own dialog/picker presentation,
+            // including starts originating inside an existing floating application.
+            if(nativeWindowRequest(requestActivity)
+                ||!ShareWindow.linkedEligibleIntent((Intent)a.field(requestActivity,"intent")))return null;
+            Object sourceTask=source==null?null:a.call(source,"getTask"),target=a.call(started,"getTask");
+            if(target==null)return null;
+            if(forwarding){
+                Object top=a.call(target,"topRunningActivity");
+                if(top==null||a.integer(top,"getUid")!=s.uid||!s.pkg.equals(a.field(top,"packageName")))return null;
+            }
+            if(target==s.task){
+                if(sourceTask==s.task&&s.launchFlow!=null
+                    &&s.launchFlow.continuing(SystemClock.elapsedRealtime()))
+                    s.launchFlow.target(started,SystemClock.elapsedRealtime());
+                if(WindowPolicy.ownedLaunch(a.integer(requestActivity,"getUid"),s.uid,
+                    (Integer)a.field(target,"mUserId"),s.userId,
+                    a.call(target,"getDisplayContent")!=null,
+                    a.call(requestActivity,"getDisplayContent")==null
+                        ||a.call(requestActivity,"getDisplayContent")==a.call(target,"getDisplayContent"))){
+                    preserveOwnedTask(s);return new OwnedStart(s);
+                }
+                return null;
+            }
+            if(source!=null){if(sourceTask!=s.task)return null;}
+            else{
+                Object caller=a.call(s.task,"topRunningActivity");
+                if(caller==null||!a.bool(s.task,"isVisibleRequested"))return null;
+                if(!WindowPolicy.sameWindowCaller((Integer)a.field(requestActivity,"launchedFromUid"),realCallingUid,
+                    a.integer(caller,"getUid"),(String)a.field(requestActivity,"launchedFromPackage"),
+                    (String)a.field(caller,"packageName")))return null;
+            }
+            if((Integer)a.field(target,"mUserId")!=s.userId
+                ||a.call(target,"getDisplayContent")!=a.call(s.task,"getDisplayContent"))return null;
+            // Only ordinary application tasks become linked windows; Home, Recents, Assistant and Dream stay native.
+            if(a.integer(target,"getActivityType")!=1)return null;
+            ComponentName component=(ComponentName)a.field(target,"realActivity");
+            if(component==null||!Wire.allowedPackage(component.getPackageName())
+                ||Wire.PKG.equals(component.getPackageName()))return null;
+            if(!forwarding&&keepNativeForeground(launchForeground.get(),target,
+                (String)a.field(requestActivity,"packageName"),
+                (Integer)a.field(target,"mUserId"),a.call(target,"getDisplayContent")))return null;
+            Session next=sessionFor(target);
+            boolean fresh=next==null;
+            if(fresh){
+                if(sessions.size()>=MAX_LINKED_TASKS)throw new IllegalStateException("关联小窗数量已达上限");
+                next=snapshot((Integer)a.field(target,"mTaskId"),component.getPackageName(),s.token,true,s.userId);
+                next.returnTo=s;
+                bindAndSave(next,s.lease);
+                created=next;
+            }else if(next.state().restoring())return null;
+            next.launchFlow=s.launchFlow!=null&&s.launchFlow.continuing(SystemClock.elapsedRealtime())
+                ?s.launchFlow:new LaunchCoverFlow(SystemClock.elapsedRealtime());
+            next.launchFlow.changed(SystemClock.elapsedRealtime());
+            SwitchStart ticket=new SwitchStart(s,next,fresh,openGeneration);
+            pendingStart=ticket;
+            maskAndActivate(next,target,s.placement);
+            handler.postDelayed(()->{
+                if(pendingStart==ticket)synchronized(lock){
+                    cancelStart("start-timeout");failedAcquisition(ticket.target,ticket.from,pinned,true);
+                }
+            },10000);
+            log.accept("LINKED_START from="+s.taskId+" to="+next.taskId+" pkg="+next.pkg
+                +" retained="+sessions.size()+" created="+fresh+" forwarding="+forwarding);
+            return ticket;
+        }}catch(Exception e){
+            SwitchStart failed=pendingStart;cancelStart("start-failed");
+            if(failed!=null){
+                handler.post(()->{synchronized(lock){failedAcquisition(failed.target,failed.from,pinned,true);}});
+            }else if(created!=null){
+                Session destination=created;
+                handler.post(()->{synchronized(lock){fallbackVisible(destination);}});
+            }
+            log.accept("LINKED_START_FAILED "+FrameworkAccess.reason(e));return null;
+        }
+    }
+    void activityStartResult(Object value,boolean success){
+        if(value instanceof OwnedStart owned){
+            Session s=owned.target;
+            if(success)handler.post(()->{try{synchronized(lock){
+                if(s==active&&!s.state().restoring()&&!s.state().closing()
+                    &&!s.state().fullTransition()&&!s.state().parked()&&!s.screenSuspended
+                    &&!s.prioritySuspended&&!screenBlocked()&&s.placement!=null
+                    &&a.bool(s.task,"isAttached")&&find(s.taskId)==s.task){
+                    preserveOwnedTask(s);refresh(s);frameReport("OWNED_LAUNCH");
+                }
+            }}catch(Exception error){failure(s,error);}});
+            return;
+        }
         if(value instanceof ShareReused reused){
             if(success)handler.post(()->presentShared(reused.target,0));
             return;
         }
-        if(value instanceof ShareStarted shared)shareResult(shared,success);
+        if(value instanceof ShareStarted shared){shareResult(shared,success);return;}
+        if(!(value instanceof SwitchStart ticket))return;
+        handler.post(()->{
+            try{synchronized(lock){
+                if(pendingStart!=ticket||active!=ticket.target)return;
+                pendingStart=null;
+                Session next=ticket.target;
+                if(!success||ticket.generation!=openGeneration||!next.lease.isBinderAlive()){
+                    activate(ticket.from,next.placement);
+                    if(ticket.created)retire(next);
+                    return;
+                }
+                if(next.startMask!=null)next.startMask.transfer();
+                boolean blocked=next.launchFlow!=null&&next.launchFlow.active()
+                    &&(screenBlocked()||priorityState(next)!=0);
+                if(!blocked){
+                    a.call(next.task,"moveToFront",new Class<?>[]{String.class},"NativeComplements-linked");
+                    a.call(root,"ensureActivitiesVisible");
+                    a.call(root,"resumeFocusedTasksTopActivities");
+                    focusExpanded(next);
+                }
+                renderFrame(next);
+                if(ticket.created){
+                    history.windowed(new WindowHistory.Entry(next.taskId,next.userId,next.pkg,next.component,next.baseId));
+                    saveHistory();notifyRecents();handler.postDelayed(()->tick(next),250);
+                }
+                report("LINKED_ACTIVE");
+            }}catch(Throwable e){synchronized(lock){failedAcquisition(ticket.target,ticket.from,pinned,true);}
+                log.accept("LINKED_PRESENT_FAILED "+FrameworkAccess.reason(e));}
+        });
+    }
+    private void cancelStart(String reason){
+        SwitchStart ticket=pendingStart;pendingStart=null;
+        if(ticket==null)return;
+        try{synchronized(lock){
+            if(ticket.target.startMask!=null)ticket.target.startMask.transfer();
+            if(active==ticket.target)renderFrame(ticket.target);
+        }}catch(Exception e){log.accept("LINKED_CANCEL_FAILED "+FrameworkAccess.reason(e));}
+        log.accept("LINKED_CANCEL "+reason);
+    }
+    /** An asynchronous destination failure must undo activate's parked source first. Caller holds WM lock. */
+    private void failedAcquisition(Session failed,Session previous,java.util.List<Session> previousPinned,boolean rollback){
+        if((active!=failed&&active!=previous)||recovering||!sessions.contains(failed)
+            ||failed.state().restoring())return;
+        boolean recovery=!rollback&&previous!=null&&previous.state().parked()
+            &&!previous.state().restoring();
+        try{
+            if(rollback&&(previous==null||sessions.contains(previous)&&!previous.state().restoring()))
+                rollbackDefault(failed,previous,
+                    previousPinned!=null&&previousPinned.stream().allMatch(p->sessions.contains(p)&&!p.state().restoring())
+                        ?previousPinned:null);
+        }catch(Throwable error){recovery=true;log.accept("ACQUISITION_ROLLBACK_FAILED "+FrameworkAccess.reason(error));}
+        finally{
+            try{fallbackVisible(failed);}
+            catch(Throwable error){recovery=true;log.accept("ACQUISITION_FALLBACK_FAILED "+FrameworkAccess.reason(error));}
+        }
+        if(recovery)recover("小窗呈现失败恢复");
+    }
+    /** Failed acquisition is not a close: restore the actual destination visibly. */
+    private void fallbackVisible(Session s){
+        if(active==s)active=null;
+        removePinned(s);
+        s.restoreForeground=true;
+        endCover(s);
+        retire(s);
     }
     private Session sessionFor(Object task){
         if(task==null)return null;
@@ -1096,7 +1345,7 @@ final class WindowEngine {
     /** Every package open and original-intent reuse goes through the same presentation path. */
     private boolean presentExisting(Session next,boolean step)throws Exception{
         synchronized(lock){
-            if(!live(next)||next.state().closing()||next.state().fullTransition()||next.state().returning()||next.state().entering()||next.state().transitioning())return false;
+            if(!live(next)||next.state().closing()||next.state().fullTransition()||next.state().returning()||next.state().entering()||next.state().transitioning()||pendingStart!=null)return false;
             if(cleanup!=null)cleanup.acquired(next.pkg,next.userId,next.uid);
             if(updateOrientation(next)&&visible(next))refresh(next);
             String target=WindowNavigation.wakeForm(next.state().frame(),next.edgeHidden,step);
@@ -1852,7 +2101,14 @@ final class WindowEngine {
             if (s.refreshingGeometry||s.state().closing()||s.state().fullTransition()||a.presentationLeashed(s.task)) return;
             s.refreshingGeometry=true;
             try{
-            if (a.integer(s.task, "getWindowingMode") != 5) throw new IllegalStateException("任务已退出 freeform");
+            int taskMode=a.integer(s.task, "getWindowingMode");
+            if (taskMode != 5){
+                Object top=a.call(s.task,"topRunningActivity");
+                log.accept("EXPAND_TRIGGER task="+s.taskId+" pkg="+s.pkg+" mode="+taskMode
+                    +" frame="+s.state().frame()+" top="+(top==null?null:a.field(top,"packageName"))
+                    +"/"+(top==null?null:a.field(top,"mActivityComponent")));
+                throw new IllegalStateException("任务已退出 freeform");
+            }
             ComponentName real=(ComponentName)a.field(s.task,"realActivity");Intent base=(Intent)a.call(s.task,"getBaseIntent");
             if(real!=null&&s.pkg.equals(real.getPackageName())&&base!=null&&(!s.component.equals(real.flattenToString())||!java.util.Objects.equals(s.baseId,base.getIdentifier()))){
                 s.component=real.flattenToString();s.baseId=base.getIdentifier();save(s);
@@ -3291,6 +3547,8 @@ final class WindowEngine {
         }finally{a.call(atm,"continueWindowLayout");}
     }
     private void finishGroup(Session selected,boolean foreground,String why){
+        log.accept("FINISH_GROUP task="+selected.taskId+" pkg="+selected.pkg
+            +" foreground="+foreground+" why="+why);
         java.util.ArrayList<Session> group=new java.util.ArrayList<>();
         for(Session s:sessions)if(s.token.equals(selected.token))group.add(s);
         group.remove(selected);group.add(selected);
