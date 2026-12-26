@@ -14,7 +14,8 @@ import static org.junit.Assert.*;
  * Wire 的广播构造在真机/真构建环境里验证。
  */
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner.class)
-@org.robolectric.annotation.Config(sdk=35,manifest=org.robolectric.annotation.Config.NONE)
+@org.robolectric.annotation.Config(sdk=35,manifest=org.robolectric.annotation.Config.NONE,
+    shadows=dev.local.sunwindowdemo.ConfigProviderUidShadow.class)
 public class EngineResultTest {
 
     private static final class FakeContext extends android.content.ContextWrapper {

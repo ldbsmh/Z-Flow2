@@ -48,7 +48,7 @@ Z-Flow 只有一个小窗内核：**NC 引擎**。没有内核选择器、没有
 | 迷你窗收尾 | `settleAsMini()`：失焦、重算输入窗口、恢复焦点任务；日志锚点 `MINI_SETTLED bar=0.0` |
 | 无暗区 / 可触控 | 入场收尾按最终形态取 `barAlpha`（迷你=0），出生即迷你的会话不建 dim 层 |
 | 单击还原 / 双击全屏 / 长按调整大小或静音 | 迷你窗三手势，引擎自带 |
-| 贴边把手 = 应用图标 | 60dp 白底圆角 + 居中应用图标，按包名缓存 |
+| 贴边把手 = 应用图标 | 60dp 底衬 + 居中应用图标，按包名缓存；默认跟随桌面图标形状，可在「贴边」关闭恢复白色圆角底衬 |
 | 关闭 = 滑到底渐隐 | 底部 15% 为关闭区，窗口渐隐缩到 35%，松手按进度过半判定 |
 | 引擎安装与恢复 | 模块加载即接管后端；崩溃后 `recover()` 重挂会话 |
 
@@ -86,7 +86,7 @@ NC 的角落扇形菜单已删，斜滑菜单由 Z-Flow 自己的轮盘承担：
 |---|---|
 | **多迷你窗并存** | 连开多个小窗同时挂着（`pinned` 列表），向下堆叠错开（`MINI_CASCADE`）；数量上限为引擎默认 2 |
 | 贴边图标 / 滑底渐隐 | 贴边是应用图标；拖到底渐隐、无叉号 |
-| 原生设置镜像 6 项 | `nc_*` 开关改完广播给 SystemUI 立即重拉 |
+| 原生设置镜像 7 项 | `nc_*` 开关改完广播给 SystemUI 立即重拉 |
 | **扇区删除后的引擎** | 引擎侧不再有角落斜滑；斜滑由 Z-Flow 轮盘接管（见 1.4），小窗控制条、迷你窗、贴边、通知开窗正常 |
 
 ## 3. 已接入的设置项
@@ -104,10 +104,11 @@ NC 的角落扇形菜单已删，斜滑菜单由 Z-Flow 自己的轮盘承担：
 
 小窗黑名单（Room）由 Z-Flow 侧 `isBlacklistedOrBlock()` 拦在开窗前。
 
-### 3.2 外观类设置：只剩贴边把手露出比例
+### 3.2 外观类设置：贴边把手形状同步与露出比例
 
 | 键 | 状态 |
 |---|---|
+| `nc_dock_icon_shape`（贴边图标跟随桌面形状） | **保留并已接通**：镜像到 `corner.dockIconShape`；开启时 `EdgeIcon` 使用桌面蒙版，关闭恢复白色圆角底衬 |
 | `freeform_dock_style`（贴边把手露出比例，28%~100%） | **保留并已接通**：镜像到 `corner.dockStyle`，`WindowControls` 按比例决定把手露出多宽、窗口宽度同步收缩 |
 | `freeform_size` / `freeform_size_land` / `freeform_float_view_size` | 已删除（引擎不消费，长按即可调整大小） |
 | `freeform_dimming_amount` | 已删除（dim 固定 20%） |
@@ -207,7 +208,7 @@ Z-Flow 自己）、`popup_bubble_block`（通知气泡拦截）、`trusted_calle
    `finishGroup` / `occupySlot` / `presentExisting` 的实际 WM 焦点与输入事务仍需真机回归。
    若出现「展开 A 时 B 变黑/点不动」，抓 `adb logcat -s SunWindowDemo5 ZFlowMini`。
 3. **镜像默认值约束已统一来源**：`WindowEngineSettings`、`HostSettings` 与 `Config` 共用
-   `contracts.EngineKeys` 的 6 个布尔和 1 个整数定义，并由契约/引擎测试核对。增加设置时继续只改这一来源。
+   `contracts.EngineKeys` 的 7 个布尔和 1 个整数定义，并由契约/引擎测试核对。增加设置时继续只改这一来源。
 4. **广播定向**：`SETTINGS_CHANGED` 必须 `setPackage("com.android.systemui")`，
    接收方还按发送方 UID 校验是本应用。改这条链路时两边都要过。
 

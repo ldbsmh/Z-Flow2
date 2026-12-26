@@ -33,6 +33,14 @@ public final class EngineKeys {
     public static final String LANDSCAPE_SHARE_WINDOW = "landscapeShareWindow";
     public static final boolean LANDSCAPE_SHARE_WINDOW_DEFAULT = true;
 
+    /** 贴边把手是否跟随桌面图标形状；关闭时恢复白色圆角底衬。 */
+    public static final String DOCK_ICON_SHAPE = "dockIconShape";
+    public static final boolean DOCK_ICON_SHAPE_DEFAULT = true;
+
+    /** 桌面提供的图标蒙版（100×100 SVG 路径），不属于用户可编辑的窗口参数。 */
+    public static final String DOCK_ICON_MASK = "dockIconMask";
+    public static final String CIRCLE_MASK = "circle";
+
     /** 贴边把手露出比例（百分比，28..100）。 */
     public static final String DOCK_STYLE = "dockStyle";
     public static final int DOCK_STYLE_DEFAULT = 100;

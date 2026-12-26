@@ -21,6 +21,8 @@ public final class Config {
     boolean doubleClose() { return prefs.getBoolean(EngineKeys.DOUBLE_CLOSE, EngineKeys.DOUBLE_CLOSE_DEFAULT); }
     boolean landscapeShareWindow() { return prefs.getBoolean(EngineKeys.LANDSCAPE_SHARE_WINDOW, EngineKeys.LANDSCAPE_SHARE_WINDOW_DEFAULT); }
     int windowDim() { return number("windowDim",DEFAULT_WINDOW_DIM,0,100); }
+    boolean dockIconShape() { return prefs.getBoolean(EngineKeys.DOCK_ICON_SHAPE,EngineKeys.DOCK_ICON_SHAPE_DEFAULT); }
+    String dockIconMask() { return prefs.getString(EngineKeys.DOCK_ICON_MASK,null); }
     /** 贴边把手露出比例（百分比）。28% 只露一条边，100% 完整露出图标。 */
     int dockStyle() { return number(EngineKeys.DOCK_STYLE,EngineKeys.DOCK_STYLE_DEFAULT,EngineKeys.DOCK_STYLE_MIN,EngineKeys.DOCK_STYLE_MAX); }
 }

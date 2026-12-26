@@ -84,6 +84,9 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     // A separate process still has the same packageName.
                     if (isTargetPackage(packageName)) {
                         if (classLoader != null) {
+                            // 独立于长按菜单：厂商删改 SystemShortcut 不影响形状同步。
+                            runCatching { LauncherIconShape.install(classLoader) }
+                                .onFailure { XLog.w("Launcher icon shape unavailable", it) }
                             runCatching { HookLauncher.init(classLoader) }
                                 .onFailure {
                                     XLog.e("HookLauncher.init failed", it)

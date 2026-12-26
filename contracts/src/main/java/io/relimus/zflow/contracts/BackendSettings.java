@@ -15,6 +15,9 @@ public interface BackendSettings {
 
     boolean landscapeShareWindow();
 
+    /** 贴边把手是否跟随桌面图标形状；关闭恢复白色圆角底衬。 */
+    boolean dockIconShape();
+
     /** 贴边把手露出比例，28..100（百分比）。 */
     int dockStyle();
 }

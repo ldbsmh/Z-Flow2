@@ -52,6 +52,7 @@ final class WindowControls {
     /** 贴边把手的应用图标，按包名缓存；换应用或首次加载时更新。 */
     private android.graphics.drawable.Drawable appIcon;
     private String appIconPkg;
+    private final EdgeIcon edgeIcon=new EdgeIcon();
     private boolean dismissEntered;
     private View menu;
     private LinearLayout menuActions;
@@ -156,30 +157,14 @@ final class WindowControls {
         {
             final String boundToken=token;
             View mini=new ClearView(){
-                final Paint edgePaint=new Paint(Paint.ANTI_ALIAS_FLAG);
                 @Override protected void onDraw(Canvas cv){
                     super.onDraw(cv);
                     if(!edgeHidden||edgeGesture==1)return;
-                    // Z-Flow 的贴边把手：白色圆角底衬（#F2FFFFFF、圆角近半）+ 应用图标，
-                    // 不再是原来那条 4dp 白条。
                     float size=dp(60);
-                    if(size<=0)return;
-                    /*
-                     * 露出比例（贴边把手露出比例，28%~100%）：窗口宽度只有 reveal*size，
-                     * 把手方块贴着屏幕外侧摆放，被窗口裁掉的那截就是滑出屏幕的部分。
-                     * 左边缘把方块往左推，右边缘靠窗口宽度自然裁切。
-                     */
+                    // 左侧向屏外平移，右侧由窗口自然裁剪。露出比例不能改变蒙版的宽高比。
                     float reveal=(edgeBarDragging||edgeGesture==2)?1f:dockReveal;
                     float left=edgeSide<0?-(1f-reveal)*size:0f,top=(getHeight()-size)/2f;
-                    edgePaint.setStyle(Paint.Style.FILL);
-                    edgePaint.setColor(0xf2ffffff);
-                    cv.drawRoundRect(left,top,left+size,top+size,size*.45f,size*.45f,edgePaint);
-                    android.graphics.drawable.Drawable icon=appIcon;
-                    if(icon==null)return;
-                    float iconSize=size*.8f,inset=(size-iconSize)/2f;
-                    icon.setBounds(Math.round(left+inset),Math.round(top+inset),
-                        Math.round(left+inset+iconSize),Math.round(top+inset+iconSize));
-                    icon.draw(cv);
+                    edgeIcon.draw(cv,appIcon,left,top);
                 }
             };mini.setContentDescription("迷你窗：单击还原，双击全屏，长按调整大小或静音，拖出侧边隐藏；贴边图标点击或向内拖动还原");
             GestureDetector taps=new GestureDetector(c,new GestureDetector.SimpleOnGestureListener(){
@@ -564,7 +549,9 @@ final class WindowControls {
                  * 贴边把手露出比例只影响把手在屏幕里占的宽度：
                  * 窗口宽 reveal*size，绘制时方块贴着屏幕外侧，左侧被裁掉的就是出屏那截。
                  */
-                dockReveal=Math.min(1f,Math.max(.28f,new Config(c).dockStyle()/100f));
+                Config config=new Config(c);
+                edgeIcon.update(config.dockIconMask(),size,config.dockIconShape());
+                dockReveal=Math.min(1f,Math.max(.28f,config.dockStyle()/100f));
                 int width=(edgeBarDragging||edgeGesture==2)?size:Math.max(dp(16),Math.round(size*dockReveal));
                 if(edgeBarDragging)rect(0,edgeBarCenterX-width/2f,edgeBarCenterY-height/2f,width,height);
                 else rect(0,edgeSide<0?insets.left:d.width()-insets.right-width,

@@ -8,7 +8,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.*;
 
-/** HostSettings 必须与 Config 的 7 个键一一对应（镜像默认值以 Config 为准）。 */
+/** HostSettings 必须与 Config 的 8 个键一一对应（镜像默认值以 Config 为准）。 */
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner.class)
 @org.robolectric.annotation.Config(sdk=35,manifest=org.robolectric.annotation.Config.NONE)
 public class HostSettingsTest {
@@ -42,6 +42,7 @@ public class HostSettingsTest {
         assertFalse("doubleClose 默认关", settings.doubleClose());
         assertFalse("hideRecents 默认关", settings.hideRecents());
         assertTrue("landscapeShareWindow 默认开", settings.landscapeShareWindow());
+        assertTrue("dockIconShape 默认开", settings.dockIconShape());
         assertEquals("dockStyle 默认 100", 100, settings.dockStyle());
     }
 
@@ -50,6 +51,8 @@ public class HostSettingsTest {
         FakeContext context = new FakeContext();
         context.prefs.edit().putBoolean(EngineKeys.AUTO_MINIMIZE_ON_OPEN, false).commit();
         assertFalse(new HostSettings(new Config(context)).autoMinimizeOnOpen());
+        context.prefs.edit().putBoolean(EngineKeys.DOCK_ICON_SHAPE, false).commit();
+        assertFalse(new HostSettings(new Config(context)).dockIconShape());
         context.prefs.edit().putInt(EngineKeys.DOCK_STYLE, 64).commit();
         assertEquals(64, new HostSettings(new Config(context)).dockStyle());
     }
@@ -60,7 +63,8 @@ public class HostSettingsTest {
         context.prefs.edit().putBoolean("autoMinimizeOnOpen", false)
             .putBoolean("endOnClose", true).putBoolean("keepEdgeAwake", true)
             .putBoolean("doubleClose", true).putBoolean("hideRecents", true)
-            .putBoolean("landscapeShareWindow", false).putInt("dockStyle", 28).commit();
+            .putBoolean("landscapeShareWindow", false)
+            .putBoolean("dockIconShape", false).putInt("dockStyle", 28).commit();
 
         HostSettings settings = new HostSettings(new Config(context));
         assertFalse(settings.autoMinimizeOnOpen());
@@ -69,6 +73,7 @@ public class HostSettingsTest {
         assertTrue(settings.doubleClose());
         assertTrue(settings.hideRecents());
         assertFalse(settings.landscapeShareWindow());
+        assertFalse(settings.dockIconShape());
         assertEquals(28, settings.dockStyle());
     }
 

@@ -46,8 +46,10 @@
     <string name="category_advanced">Advanced</string>
     <string name="category_lists">App lists</string>
     <string name="category_edge">Edge docking</string>
+    <string name="nc_dock_icon_shape_title">Follow home screen icon shape</string>
+    <string name="nc_dock_icon_shape_summary">On: the edge handle matches the home screen icon shape. Off: restores the white rounded backing.</string>
     <string name="freeform_dock_style_title">Edge handle reveal ratio</string>
-    <string name="freeform_dock_style_summary">How much of the app icon stays visible when the window docks to the screen edge (28%-100%). Smaller hides the window better</string>
+    <string name="freeform_dock_style_summary" formatted="false">Adjust how much of the edge handle stays visible (28%–100%). Smaller handles are harder to tap.</string>
     <string name="switch_hide_recent">Hide from recent tasks</string>
     <string name="switch_hide_recent_summary">Hide from multitasking in Z-Flow. Cross out the Z-Flow and then re-enter to take effect</string>
     <string name="preference_reset_overlay_setting">Reset sidebar position</string>

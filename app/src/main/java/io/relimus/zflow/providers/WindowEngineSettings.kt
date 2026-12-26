@@ -18,7 +18,7 @@ import io.relimus.zflow.xposed.hook.utils.XLog
  * 所以这里做“镜像”：设置页写 `app_settings`（Preference 框架要求），再把同一个值
  * 写进 `corner` 并发广播。键名与引擎 `Config` 完全一致，引擎侧读取逻辑不用改。
  *
- * 搬运范围：只搬引擎里真正生效、且 Z-Flow 没有对应能力的项——6 个行为开关
+ * 搬运范围：只搬引擎里真正生效、且 Z-Flow 没有对应能力的项——7 个行为开关
  * 加 1 个数值项（贴边把手露出比例）。
  * 没搬的——角落扇区几何参数（Z-Flow 用自己的轮盘）、快捷应用名单（扇区面板内可改）、
  * 通知接管（引擎没安装该 Hook，实际是死配置）。
@@ -43,6 +43,9 @@ object WindowEngineSettings {
     /** 横屏下分享目标以窗口打开。 */
     const val KEY_LANDSCAPE_SHARE = "nc_landscape_share_window"
 
+    /** 贴边把手是否跟随桌面图标形状；关闭恢复白色圆角底衬。 */
+    const val KEY_DOCK_ICON_SHAPE = "nc_dock_icon_shape"
+
     /** 贴边把手露出比例（28~100，百分比）。引擎据此决定把手在屏幕里露出多宽。 */
     const val KEY_DOCK_STYLE = "freeform_dock_style"
 
@@ -54,6 +57,7 @@ object WindowEngineSettings {
         KEY_DOUBLE_CLOSE,
         KEY_HIDE_WINDOW_RECENTS,
         KEY_LANDSCAPE_SHARE,
+        KEY_DOCK_ICON_SHAPE,
         KEY_DOCK_STYLE,
     )
 
@@ -70,6 +74,7 @@ object WindowEngineSettings {
         Triple(KEY_DOUBLE_CLOSE, EngineKeys.DOUBLE_CLOSE, EngineKeys.DOUBLE_CLOSE_DEFAULT),
         Triple(KEY_HIDE_WINDOW_RECENTS, EngineKeys.HIDE_RECENTS, EngineKeys.HIDE_RECENTS_DEFAULT),
         Triple(KEY_LANDSCAPE_SHARE, EngineKeys.LANDSCAPE_SHARE_WINDOW, EngineKeys.LANDSCAPE_SHARE_WINDOW_DEFAULT),
+        Triple(KEY_DOCK_ICON_SHAPE, EngineKeys.DOCK_ICON_SHAPE, EngineKeys.DOCK_ICON_SHAPE_DEFAULT),
     )
 
     /** 整型项：贴边把手露出比例（百分比）。 */
@@ -88,6 +93,7 @@ object WindowEngineSettings {
         val doubleCloseValue: Boolean,
         val hideRecentsValue: Boolean,
         val landscapeShare: Boolean,
+        val dockIconShapeValue: Boolean,
         val dock: Int,
     ) : io.relimus.zflow.contracts.BackendSettings {
         override fun autoMinimizeOnOpen(): Boolean = autoMinimize
@@ -96,6 +102,7 @@ object WindowEngineSettings {
         override fun doubleClose(): Boolean = doubleCloseValue
         override fun hideRecents(): Boolean = hideRecentsValue
         override fun landscapeShareWindow(): Boolean = landscapeShare
+        override fun dockIconShape(): Boolean = dockIconShapeValue
         override fun dockStyle(): Int = dock
     }
 
@@ -109,13 +116,14 @@ object WindowEngineSettings {
             doubleCloseValue = settings.getBoolean(KEY_DOUBLE_CLOSE, EngineKeys.DOUBLE_CLOSE_DEFAULT),
             hideRecentsValue = settings.getBoolean(KEY_HIDE_WINDOW_RECENTS, EngineKeys.HIDE_RECENTS_DEFAULT),
             landscapeShare = settings.getBoolean(KEY_LANDSCAPE_SHARE, EngineKeys.LANDSCAPE_SHARE_WINDOW_DEFAULT),
+            dockIconShapeValue = settings.getBoolean(KEY_DOCK_ICON_SHAPE, EngineKeys.DOCK_ICON_SHAPE_DEFAULT),
             dock = settings.getInt(KEY_DOCK_STYLE, EngineKeys.DOCK_STYLE_DEFAULT)
                 .coerceIn(EngineKeys.DOCK_STYLE_MIN, EngineKeys.DOCK_STYLE_MAX),
         )
     }
 
     /**
-     * 把 6 个开关 + 1 个数值项镜像到 `corner`，然后让 SystemUI 重读快照。
+     * 把 7 个开关 + 1 个数值项镜像到 `corner`，然后让 SystemUI 重读快照。
      *
      * 用 `apply()` 而不是 `commit()`：`ConfigProvider` 就运行在本进程，
      * 内存里的值改完立刻可读，不必为一次开关在主线程等磁盘。

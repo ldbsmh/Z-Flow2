@@ -205,7 +205,7 @@ ClassLoader，桌面里的类一个都找不到。
 
 | 位置 | 原实现 | 现实现 |
 |---|---|---|
-| 贴边后的把手 | 屏幕边一条 4dp×48dp 白条（`WindowControls` 里手绘） | Z-Flow 的把手外观：60dp 白色圆角底衬（`#F2FFFFFF`，圆角近半）+ 居中应用图标（占 80%）；按 `freeform_dock_style`（28%~100%）部分滑出屏幕，露出一条。图标按 `package` 缓存，在 SystemUI 进程用 `PackageManager.getApplicationIcon` 加载；失败只记 `EDGE_ICON_UNAVAILABLE`，退化成纯白底衬，不影响点击/拖动/还原 |
+| 贴边后的把手 | 屏幕边一条 4dp×48dp 白条（`WindowControls` 里手绘） | Z-Flow 的把手外观：60dp 底衬（`#F2FFFFFF`）+ 居中应用图标（占 80%）；`nc_dock_icon_shape` 开启（默认）时底衬与图标共用桌面图标形状（`dockIconMask`，无快照时回退系统自适应图标蒙版），关闭恢复改动前的圆角近半底衬且不裁切图标；按 `freeform_dock_style`（28%~100%）部分滑出屏幕，露出一条。图标按 `package` 缓存，在 SystemUI 进程用 `PackageManager.getApplicationIcon` 加载；失败只记 `EDGE_ICON_UNAVAILABLE`，退化成纯白底衬，不影响点击/拖动/还原 |
 | 拖到底部关闭 | 复用 SystemUI 消息气泡的 `floating_dismiss_*` 圆形取消按钮，要把窗口拖进那个圆 | Z-Flow 的“滑到底部渐变消失”，且**只从贴边把手拖出的窗口**才生效：关闭区是屏幕底部 15%，不画任何图标；窗口底边越进关闭区，`MiniMagnet` 进度越深，窗口渐隐（1→0.15）并缩到 35%，松手即关闭。拖动迷你窗本体到底部没有任何功能 |
 
 `MiniMagnet` 从“圆形命中 + 二值”改成了“跟随一个连续目标值”：
@@ -261,13 +261,19 @@ SystemUI 侧从「一个 `miniControls`」改成「按 taskId 复用的 `WindowC
 设置页在 Z-Flow app 进程，引擎在 system_server。引擎不读对方的 SharedPreferences
 （部分 ROM 上会被 SELinux 拦）。对接分两类：
 
-### 外观设置：只剩「贴边把手露出比例」
+### 外观设置：贴边把手露出比例与形状同步
 
 引擎窗口支持长按调整大小，尺寸/迷你比例/变暗/贴边样式用引擎自己的默认值
 （竖屏 75%、横屏 90%、迷你 28%、dim 20%）。
 
-唯一保留并可调的是**贴边把手露出比例**（`freeform_dock_style`，28%~100%，默认 100）：
-贴边后把手按比例露出，其余部分滑出屏幕。实现分两半——
+保留两项贴边外观设置：
+
+- **贴边图标跟随桌面形状**（`nc_dock_icon_shape` → `corner.dockIconShape`，默认开）：
+  桌面 Hook 观察 Launcher3 的 `ThemeManager.parseIconState` 返回值，通过仅限系统桌面的
+  `ConfigProvider` 写入 `corner.dockIconMask`；开启时 `EdgeIcon` 让底衬和图标共用该轮廓，
+  关闭时恢复白色圆角底衬与 80% 图标。
+- **贴边把手露出比例**（`freeform_dock_style`，28%~100%，默认 100）：
+  贴边后把手按比例露出，其余部分滑出屏幕。实现分两半——
 
 ```
 设置页 SeekBar → app_settings.freeform_dock_style
@@ -317,7 +323,7 @@ NC 引擎自己有一套 `corner` 偏好（`Config.java`），SystemUI 宿主启
   → SystemUiHost.settingsReceiver（校验发送方 UID 是本应用）→ loadSettings() 重拉快照
 ```
 
-镜像的 6 个开关（`WindowEngineSettings.MIRROR`）+ 1 个数值项（`MIRROR_INT` 的 `dockStyle`，
+镜像的 7 个开关（`WindowEngineSettings.MIRROR`）+ 1 个数值项（`MIRROR_INT` 的 `dockStyle`，
 见上节），默认值与 `Config` 严格一致：
 
 | 设置页键 | `corner` 键 | 作用 | 消费方 |
@@ -328,6 +334,7 @@ NC 引擎自己有一套 `corner` 偏好（`Config.java`），SystemUI 宿主启
 | `nc_double_close`（默认关） | `doubleClose` | 双击空白处才关闭小窗（默认单击） | SystemUI `WindowControls` 每次点击现读 |
 | `nc_hide_window_recents`（默认关） | `hideRecents` | 小窗任务不进最近任务 | `Wire` 随 OPEN 下发 |
 | `nc_landscape_share_window`（默认开） | `landscapeShareWindow` | 横屏下分享目标以窗口打开 | SystemUI 分享门控 |
+| `nc_dock_icon_shape`（默认开） | `dockIconShape` | 贴边底衬/图标是否跟随桌面图标形状；关则恢复白色圆角底衬 | SystemUI `EdgeIcon` 每次布局重读 |
 
 小窗黑名单（Room）不镜像给引擎：原本同步的 `corner.blocked` 只被角落扇区消费，
 扇区删除后镜像一并移除；开窗拦截始终在 Z-Flow 侧 `isBlacklistedOrBlock()`。
