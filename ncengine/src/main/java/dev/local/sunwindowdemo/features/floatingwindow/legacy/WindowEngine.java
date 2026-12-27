@@ -65,6 +65,8 @@ final class WindowEngine {
     private record SwitchStart(Session from,Session target,boolean created,long generation) {}
     /** A start that landed back in the managed task itself; preserve its freeform mode after success. */
     private record OwnedStart(Session target) {}
+    /** A desktop-icon start into a mini session; restore it instead of flashing a blank task. */
+    private record RestoreStart(Session target,String form) {}
     private volatile SwitchStart pendingStart;
     private static final int MAX_LINKED_TASKS=8;
     final ThreadLocal<ShareLaunch> shareLaunch=new ThreadLocal<>();
@@ -1120,10 +1122,43 @@ final class WindowEngine {
      * such as Splash -> main activity can drop the task out of freeform and the
      * session watchdog then restores it fullscreen: the window flashes and expands.
      */
+    /**
+     * Desktop-icon start into an existing mini session, sampled by exact task
+     * identity. Without this the native start brings the edge-hidden freeform
+     * task forward with its surface still hidden/offscreen: a blank window
+     * flashes at the default bounds, then the presentation gate hides it again
+     * and nothing is restored. Returns the form to restore, or null to stay
+     * native. Caller holds lock.
+     */
+    private String launcherRestoreForm(Session owner,Object request,boolean externalCaller)throws Exception{
+        if(owner==null)return null;
+        Intent intent=(Intent)a.field(request,"intent");
+        boolean mainLauncher=intent!=null&&Intent.ACTION_MAIN.equals(intent.getAction())
+            &&intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+            &&(intent.getFlags()&Intent.FLAG_ACTIVITY_CLEAR_TASK)==0;
+        boolean busy=recovering||pendingStart!=null||owner.state().restoring()||owner.state().closing()
+            ||owner.state().fullTransition()||owner.state().entering()||owner.state().transitioning()
+            ||owner.state().parked()||owner.prioritySuspended||owner.screenSuspended||screenBlocked()
+            ||owner.placement==null||!a.bool(owner.task,"isAttached")||find(owner.taskId)!=owner.task;
+        return WindowNavigation.launcherRestore(true,owner.state().frame(),owner.edgeHidden,
+            mainLauncher,a.integer(request,"getUid")==owner.uid,externalCaller,busy);
+    }
     ActivityOptions ownedLaunchOptions(Object request,Object source,Object target,ActivityOptions options)throws Exception{
         if(request==null||target==null||recovering||lock==null)return null;
         synchronized(lock){
             Session owner=sessionFor(target);
+            // Desktop-icon start into a mini session: keep freeform bounds at
+            // native task selection so no blank default-bounds frame flashes
+            // before activityStarting restores the session.
+            boolean external=owner!=null&&(source==null||a.integer(source,"getUid")!=owner.uid);
+            if(owner!=null&&launcherRestoreForm(owner,request,external)!=null){
+                if(options!=null){int mode=(Integer)a.call(options,"getLaunchWindowingMode");
+                    if(mode!=0&&mode!=1&&mode!=5)return null;}
+                log.accept("LAUNCHER_RESTORE_KEEP task="+owner.taskId+" pkg="+owner.pkg
+                    +" frame="+owner.state().frame()+" edgeHidden="+owner.edgeHidden);
+                return ShareWindow.launchOptions(options,
+                    new Rect(0,0,owner.placement.width(),owner.placement.height()));
+            }
             if(owner==null||owner!=active||owner.state().restoring()||owner.state().closing()
                 ||owner.state().fullTransition()||owner.prioritySuspended||owner.screenSuspended
                 ||owner.state().parked()||!"normal".equals(owner.state().frame())||screenBlocked()
@@ -1191,6 +1226,20 @@ final class WindowEngine {
             ShareLaunch share=shareLaunch.get();
             if(share!=null&&share.request==requestActivity)
                 return share.nativeFullscreen?null:startShare(requestActivity,started,share);
+            // Desktop-icon start into an existing mini session: restore the
+            // session synchronously, before the native transition can flash
+            // the hidden task surface at default bounds. presentExisting with
+            // step=false lands directly on the normal window, the end state
+            // of handle-tap restore plus mini-tap expand.
+            Object startedTask=a.call(started,"getTask");
+            Session restore=sessionFor(startedTask);
+            String restoreForm=restore==null?null
+                :launcherRestoreForm(restore,requestActivity,realCallingUid!=restore.uid);
+            if(restoreForm!=null&&presentExisting(restore,false)){
+                log.accept("LAUNCHER_RESTORE task="+restore.taskId+" pkg="+restore.pkg
+                    +" form="+restoreForm+" user="+restore.userId);
+                return new RestoreStart(restore,restoreForm);
+            }
             Session s=active;
             if(s==null||recovering||s.state().restoring()||s.state().closing()
                 ||s.state().fullTransition()||s.screenSuspended||screenBlocked()
@@ -1301,6 +1350,22 @@ final class WindowEngine {
                     &&!s.prioritySuspended&&!screenBlocked()&&s.placement!=null
                     &&a.bool(s.task,"isAttached")&&find(s.taskId)==s.task){
                     preserveOwnedTask(s);refresh(s);frameReport("OWNED_LAUNCH");
+                }
+            }}catch(Exception error){failure(s,error);}});
+            return;
+        }
+        if(value instanceof RestoreStart restored){
+            Session s=restored.target;
+            if(success)handler.post(()->{try{synchronized(lock){
+                if(sessions.contains(s)&&!s.state().restoring()&&!s.state().closing()
+                    &&!s.screenSuspended&&!s.prioritySuspended&&!screenBlocked()
+                    &&a.bool(s.task,"isAttached")&&find(s.taskId)==s.task){
+                    preserveOwnedTask(s);
+                    a.call(s.task,"setAlwaysOnTop",new Class<?>[]{boolean.class},true);
+                    a.call(s.task,"moveToFront",new Class<?>[]{String.class},"NativeComplements-launcher-restore");
+                    a.call(root,"ensureActivitiesVisible");
+                    a.call(root,"resumeFocusedTasksTopActivities");
+                    renderFrame(s);frameReport("LAUNCHER_RESTORE");
                 }
             }}catch(Exception error){failure(s,error);}});
             return;
