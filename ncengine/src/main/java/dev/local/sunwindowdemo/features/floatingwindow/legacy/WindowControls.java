@@ -104,7 +104,9 @@ final class WindowControls {
     }
     void update(Intent i){
         if(i.getIntExtra("protocol",0)!=Wire.PROTOCOL)return;
-        long serial=i.getLongExtra("sequence",0);if(serial<=sequence)return;sequence=serial;
+        long serial=i.getLongExtra("sequence",0);
+        if(serial<=sequence){android.util.Log.i("NativeComplements","CONTROLS_FRAME_DROPPED serial="+serial+" sequence="+sequence+" state="+i.getStringExtra("state"));return;}
+        sequence=serial;
         if(!"active".equals(i.getStringExtra("state"))){hide();return;}
         inputPending=i.getBooleanExtra("inputPending",false);
         if(!i.getBooleanExtra("presented",false)&&!inputPending){hide();return;}
@@ -693,4 +695,10 @@ final class WindowControls {
     void imeTop(int top){if(imeTop==top)return;imeTop=top;if(!views.isEmpty()&&!transitioning&&!dragging)layout();}
     /** 设置变更后重新摆放把手：露出比例可能变了，不必等引擎再发一帧。 */
     void relayout(){if(!views.isEmpty()&&!transitioning&&!dragging&&!systemBlocked)layout();}
+    /** 手势面是否真在呈现：有可见 view 且未被系统遮挡/转场整体藏起。 */
+    boolean presenting(){
+        if(systemBlocked||transitioning&&!inputPending)return false;
+        for(View v:views)if(v.getVisibility()==View.VISIBLE)return true;
+        return false;
+    }
 }
