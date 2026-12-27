@@ -169,13 +169,30 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         }
     });}
     /* STATUS carries foreground/IME/overlay state used by overlay occlusion rules,
-     * so it polls at 750ms while interactive. Screen off stops until SCREEN_ON/USER_PRESENT. */
+     * so it polls at 750ms while interactive. Screen off stops until SCREEN_ON/USER_PRESENT.
+     * 亮屏过渡期 isInteractive 可能短暂为 false（指纹快速解锁时广播与交互态
+     * 翻转先后不保证）：旧逻辑此时 polling=false 永久终止，解锁帧若再被
+     * keyguard 采样隐藏，控制层就永久缺席、手势全丢（真机 2026-12-27）。
+     * 现在非交互只重试，停 poll 只由 SCREEN_OFF 处理负责。 */
     private boolean polling;
     private final Runnable poll=new Runnable(){public void run(){
-        if(cleaned||!getSystemService(android.os.PowerManager.class).isInteractive()){polling=false;return;}
-        Wire.send(SystemUiHost.this,"STATUS");main.postDelayed(this,750);
+        switch(ScreenResync.poll(cleaned,getSystemService(android.os.PowerManager.class).isInteractive())){
+            case STOP->polling=false;
+            case RETRY->main.postDelayed(this,ScreenResync.POLL_RETRY_MS);
+            case SEND->{Wire.send(SystemUiHost.this,"STATUS");main.postDelayed(this,ScreenResync.POLL_INTERVAL_MS);}
+        }
     }};
     private void resumePoll(){if(cleaned||polling)return;polling=true;main.post(poll);}
+    /* 亮屏/解锁后延迟复查 STATUS：覆盖 keyguardLocked 采样滞后、引擎
+     * SCREEN_RESUME 帧在解锁前到达被隐藏等时序，之后靠 poll 持续兜底。
+     * generation 让 SCREEN_OFF 能作废尚未执行的复查。 */
+    private int resyncGeneration;
+    private void scheduleResync(){
+        int generation=++resyncGeneration;
+        for(long delay:ScreenResync.RESYNC_DELAYS_MS)main.postDelayed(()->{
+            if(!cleaned&&generation==resyncGeneration)Wire.send(this,"STATUS");
+        },delay);
+    }
     private void reloadSettings(){
         if(cleaned)return;
         // 快照刚更新：露出比例等只影响摆位的设置要就地重排，不必等引擎再发一帧。
@@ -241,9 +258,12 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         if(c==null){c=new WindowControls(this);minis.put(taskId,c);}
         return c;
     }
+    /** 控制层当前是否真在呈现手势面，只用于隐藏/恢复转换的诊断日志去重。 */
+    private boolean controlsPresenting;
     private void hideControls(){
         if(controls!=null)controls.hide();
         for(WindowControls c:minis.values())c.hide();
+        controlsPresenting=false;
     }
     /**
      * 报文里没有的迷你窗要收起，实例留着复用（下一个迷你窗常常还是同一个应用）。
@@ -283,7 +303,13 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         pinnedTasks.clear();
         for(Intent frame:pinnedFrames){int id=frame.getIntExtra("taskId",-1);if(id>0)pinnedTasks.add(id);}
         publish(false);
-        try{if(!getSystemService(android.os.PowerManager.class).isInteractive()||getSystemService(KeyguardManager.class).isKeyguardLocked())hideControls();else {controls.update(i);
+        boolean interactive=getSystemService(android.os.PowerManager.class).isInteractive();
+        boolean locked=getSystemService(KeyguardManager.class).isKeyguardLocked();
+        try{if(!ScreenResync.presentingAllowed(interactive,locked)){
+            if(controlsPresenting)android.util.Log.i("NativeComplements","CONTROLS_HIDDEN reason="+(interactive?"keyguard":"screen-off")
+                +" seq="+i.getLongExtra("sequence",0)+" state="+backendState+" event="+i.getStringExtra("event"));
+            hideControls();
+        }else {controls.update(i);
             syncControlsOcclusion();
             java.util.Set<Integer> live=new java.util.HashSet<>();
             for(Intent frame:pinnedFrames){
@@ -293,6 +319,12 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             }
             retainMinis(live);
             syncControlsOcclusion();
+            boolean presenting=controls.presenting();
+            if(!presenting)for(WindowControls c:minis.values())if(c.presenting()){presenting=true;break;}
+            if(presenting&&!controlsPresenting)android.util.Log.i("NativeComplements","CONTROLS_RESTORED seq="+i.getLongExtra("sequence",0)
+                +" state="+backendState+" frame="+i.getStringExtra("frame")+" pinned="+live.size()
+                +" systemBlocked="+(screenshotVisible||systemFocus)+" event="+i.getStringExtra("event"));
+            controlsPresenting=presenting;
         }}catch(RuntimeException e){hideControls();android.util.Log.e("NativeComplements","overlay controls failed",e);}
         if(i.getStringExtra("event")!=null&&(i.getStringExtra("event").endsWith("FAILED")||"BLOCKED".equals(i.getStringExtra("event"))))Toast.makeText(this,WindowPolicy.failureMessage(i.getStringExtra("report")),Toast.LENGTH_SHORT).show();
     }
@@ -302,9 +334,14 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener=(p,k)->{main.removeCallbacks(reload);main.post(reload);};
     private final BroadcastReceiver screenReceiver=new BroadcastReceiver(){
         public void onReceive(Context c,Intent i){
-            if(Intent.ACTION_SCREEN_ON.equals(i.getAction())){resumePoll();return;}
+            android.util.Log.i("NativeComplements","SCREEN_EVENT action="+i.getAction()
+                +" interactive="+getSystemService(android.os.PowerManager.class).isInteractive()
+                +" locked="+getSystemService(KeyguardManager.class).isKeyguardLocked()
+                +" polling="+polling+" presenting="+controlsPresenting+" state="+backendState);
+            if(Intent.ACTION_SCREEN_ON.equals(i.getAction())){resumePoll();scheduleResync();return;}
             cancelOpenWait();if(controls!=null)hideControls();refresh();Wire.send(SystemUiHost.this,"STATUS");
-            if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){main.removeCallbacks(poll);polling=false;}else resumePoll();
+            if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){main.removeCallbacks(poll);polling=false;resyncGeneration++;}
+            else{resumePoll();scheduleResync();}
         }
     };
     private final BroadcastReceiver packageReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){loadApps();}};
