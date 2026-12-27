@@ -5,6 +5,20 @@ public final class WindowNavigation {
     public static String wakeForm(String frame,boolean hidden,boolean step){
         return step&&hidden&&"mini".equals(frame)?"restore-mini":"normal";
     }
+    /**
+     * Desktop-icon (MAIN/LAUNCHER) start into an existing managed task.
+     * A mini session, edge-hidden or visible, restores directly to the
+     * normal window: the end state of tapping the edge handle to restore
+     * the mini and then tapping the mini to expand it. Anything else stays
+     * native: no session, normal form, a non-launcher intent, a same-app
+     * start, a different user/uid (clone), or a busy/suspended session.
+     */
+    public static String launcherRestore(boolean hasSession,String frame,boolean edgeHidden,
+            boolean mainLauncherIntent,boolean sameUid,boolean externalCaller,boolean busy){
+        if(!hasSession||!mainLauncherIntent||!sameUid||!externalCaller||busy)return null;
+        if(!"mini".equals(frame))return null;
+        return "normal";
+    }
     public static final class Launch {
         public final long generation,sentAt;
         public final String hint,expectedPackage,foregroundPackage;
