@@ -47,4 +47,73 @@ public final class ScreenResync {
     public static boolean presentingAllowed(boolean interactive, boolean keyguardLocked) {
         return interactive && !keyguardLocked;
     }
+
+    /**
+     * 第二轮自愈：周期对账看门狗的纯判定（真机 2026-12-27 PR #23 后
+     * 仍偶发）。事件驱动恢复仍有单点失效：SCREEN_ON/USER_PRESENT
+     * 广播延迟、乱序或丢失时 resumePoll 从未被调用；迟到的
+     * SCREEN_OFF 能把已恢复的 poll 链停掉并作废复查；STATUS 响应帧
+     * 可能被 sequence 门（引擎重连后序号重置、乱序帧）、presented/
+     * transitioning/systemBlocked 的陈旧采样吞掉；poll 本身抛异常
+     * 后 polling 标志仍为 true、resumePoll 变空操作。任一单点失效
+     * 都能让控制层永久缺席而窗口还在。
+     *
+     * 看门狗不依赖任何广播或单帧：宿主周期采样「亮屏解锁、引擎说
+     * 有窗口、但控制层没在呈现」是否持续成立，超过阈值就强制
+     * 重同步（重启 poll、清 sequence 门、发 STATUS）。息屏/锁屏/
+     * 无窗口/正常呈现时不触发；新鲜帧明确说合法抑制（截图、系统
+     * 焦点、转场、未 presented）时先宽限，抑制异常持续过久仍触发
+     * 一次对账（强制 STATUS 只刷新采样，不会越过合法抑制强行呈现）。
+     */
+    public static final class Watchdog {
+        /** 看门狗采样间隔：亮屏解锁后约 1 秒内兜底触发，又不忙等。 */
+        public static final long INTERVAL_MS = 250L;
+        /** 缺席持续多久判定为卡死：覆盖正常转场/解锁动画（约半秒），
+         *  又远小于真机广播投递滞后的约 8 秒。 */
+        public static final long MISSING_THRESHOLD_MS = 800L;
+        /** 合法抑制宽限：截图预览/通知栏焦点/转场可合法持续数秒，
+         *  宽限内不打扰；过久仍抑制按陈旧采样卡死对账。 */
+        public static final long SUPPRESSION_GRACE_MS = 10000L;
+        /** 两次强制重同步最小间隔，避免恢复通道真断时刷 STATUS。 */
+        public static final long TRIGGER_COOLDOWN_MS = 2000L;
+
+        private long missingSince = -1L;
+        private long suppressedSince = -1L;
+        private long lastTriggerAt = -1L;
+
+        /**
+         * 一次采样。expected=引擎最近一帧说有 active 窗口或 pinned
+         * 迷你窗；presenting=全部预期控制层都在呈现输入面；
+         * suppressed=新鲜帧/宿主状态明确说当前合法抑制呈现。
+         * 返回 true 表示现在应强制重同步。
+         */
+        public boolean sample(long now, boolean cleaned, boolean interactive,
+                              boolean keyguardLocked, boolean expected,
+                              boolean presenting, boolean suppressed) {
+            if (cleaned || !interactive || keyguardLocked || !expected || presenting) {
+                missingSince = -1L;
+                suppressedSince = -1L;
+                return false;
+            }
+            if (suppressed) {
+                if (suppressedSince < 0L) suppressedSince = now;
+                if (now - suppressedSince < SUPPRESSION_GRACE_MS) {
+                    missingSince = -1L;
+                    return false;
+                }
+            } else {
+                suppressedSince = -1L;
+            }
+            if (missingSince < 0L) missingSince = now;
+            if (now - missingSince < MISSING_THRESHOLD_MS) return false;
+            if (lastTriggerAt >= 0L && now - lastTriggerAt < TRIGGER_COOLDOWN_MS) return false;
+            lastTriggerAt = now;
+            return true;
+        }
+
+        /** 当前缺席已持续毫秒（未在缺席计时为 0），只进诊断日志。 */
+        public long missingDuration(long now) {
+            return missingSince < 0L ? 0L : Math.max(0L, now - missingSince);
+        }
+    }
 }

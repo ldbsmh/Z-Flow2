@@ -118,13 +118,40 @@ final class WindowEngine {
     private final AtomicFile historyFile=new AtomicFile(new java.io.File("/data/system","sunwindow-hidden-tasks.json"));
 
     private final PathInterpolator modeCurve=new PathInterpolator(.2f,0,0,1);
+    /** 宿主命令携带的 lease/frameChannel/设置快照刷新，广播与 binder 直达共用。 */
+    private void updateHostState(Intent i,int senderUid){
+        try{
+            int expected=context.getPackageManager().getApplicationInfo(Wire.PKG,0).uid;
+            clientUid=expected;uiUid=context.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid;
+            if(!controlUid(senderUid))return;
+            Bundle extras=i.getExtras();
+            if(senderUid==uiUid&&i.getIntExtra("protocol",0)==Wire.PROTOCOL&&extras!=null){
+                uiLease=extras.getBinder("lease");uiSeen=SystemClock.elapsedRealtime();
+                uiReady=i.getBooleanExtra("hostReady",false);
+                landscapeShareWindow=i.getBooleanExtra("landscapeShareWindow",false);
+                autoMinimizeOnOpen=i.getBooleanExtra("autoMinimizeOnOpen",true);
+                endOnClose=i.getBooleanExtra("endOnClose",false);keepEdgeAwake=i.getBooleanExtra("keepEdgeAwake",false);
+                windowDim=Rules.clamp(i.getIntExtra("windowDim",Config.DEFAULT_WINDOW_DIM),0,100);
+                handler.post(WindowEngine.this::updateContinuation);
+                if(extras.getBinder("frameChannel")!=null)frameSink=extras.getBinder("frameChannel");
+            }
+        }catch(Exception ignored){}
+    }
     private final Binder controlChannel=new Binder(){
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags) throws RemoteException {
             if(code!=Wire.MESSAGE)return super.onTransact(code,data,reply,flags);
-            if(!controlUid(Binder.getCallingUid()))return false;
+            int callingUid=Binder.getCallingUid();
+            if(!controlUid(callingUid))return false;
             data.enforceInterface(Wire.CHANNEL);
             Intent i=Intent.CREATOR.createFromParcel(data);data.enforceNoDataAvail();
             String op=i.getStringExtra("op");
+            // STATUS 直达 binder：解锁后广播投递可滞后数秒（真机
+            // 2026-12-27 SCREEN_RESUME 帧晚 7.87 秒），恢复不能排广播队列。
+            if("STATUS".equals(op)){
+                if(i.getIntExtra("protocol",0)!=Wire.PROTOCOL)return false;
+                handler.post(()->{updateHostState(i,callingUid);command(i);});
+                return true;
+            }
             if(!java.util.Set.of("RESIZE","END_RESIZE","DOCK","MINI","NORMAL","FULL","CLOSE","MINI_SIZE","MUTE","RESTORE_MINI","MINI_DRAG","MINI_DRAG_CANCEL","EDGE_BAR_DRAG","EDGE_BAR_DOCK","EDGE_DRAG_CANCEL").contains(op==null?"":op))return false;
             handler.post(()->enqueueControl(i));return true;
         }
@@ -356,22 +383,8 @@ final class WindowEngine {
                 @Override public void onReceive(Context c, Intent i) {
                     if (!Wire.COMMAND.equals(i.getAction())) return;
                     // Permission is enforced by registerReceiver; validate the originating UID too.
-                    try {
-                        int expected = context.getPackageManager().getApplicationInfo(Wire.PKG, 0).uid;
-                        clientUid=expected;uiUid=context.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid;
-                        if(!controlUid(getSentFromUid()))return;
-                        Bundle extras=i.getExtras();
-                        if(getSentFromUid()==uiUid&&i.getIntExtra("protocol",0)==Wire.PROTOCOL&&extras!=null){
-                            uiLease=extras.getBinder("lease");uiSeen=SystemClock.elapsedRealtime();
-                            uiReady=i.getBooleanExtra("hostReady",false);
-                            landscapeShareWindow=i.getBooleanExtra("landscapeShareWindow",false);
-                            autoMinimizeOnOpen=i.getBooleanExtra("autoMinimizeOnOpen",true);
-                            endOnClose=i.getBooleanExtra("endOnClose",false);keepEdgeAwake=i.getBooleanExtra("keepEdgeAwake",false);
-                            windowDim=Rules.clamp(i.getIntExtra("windowDim",Config.DEFAULT_WINDOW_DIM),0,100);
-                            handler.post(WindowEngine.this::updateContinuation);
-                            if(extras.getBinder("frameChannel")!=null)frameSink=extras.getBinder("frameChannel");
-                        }
-                    } catch (Exception e) { return; }
+                    updateHostState(i,getSentFromUid());
+                    if(!controlUid(getSentFromUid()))return;
                     String op=i.getStringExtra("op");
                     if("RESIZE".equals(op)||"END_RESIZE".equals(op)||"DOCK".equals(op))enqueueControl(i);
                     else command(i);
@@ -3907,6 +3920,13 @@ final class WindowEngine {
         if ("recovery".equals(state) && pending != null)
             result.putExtra("recoverPackage", pending.pkg).putExtra("recoverToken", pending.token)
                 .putExtra("recoverComponent", pending.component);
+        // report 帧先直达宿主 frameChannel binder，广播只作兜底：
+        // 真机 2026-12-27 密码解锁后 SCREEN_RESUME 广播帧 7.87 秒
+        // 才投递，控制层（白条手势）等约 8 秒才恢复；同期 binder
+        // frameReport 帧序号已领先 66 并先被处理，证明滞后在广播
+        // 投递队列而非宿主主线程或引擎没发。双通道同 sequence，
+        // 后到的一份被宿主 sequence 门丢弃，不会重复呈现。
+        if(!Wire.transmit(frameSink,result))frameSink=null;
         handler.post(() -> {
             try { context.sendBroadcast(result, Wire.PERMISSION,
                 android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
