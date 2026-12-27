@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.ResultReceiver;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.*;
 
 import android.widget.*;
@@ -193,6 +194,60 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             if(!cleaned&&generation==resyncGeneration)Wire.send(this,"STATUS");
         },delay);
     }
+    /* 周期对账看门狗（第二轮自愈）：不依赖 SCREEN_ON/USER_PRESENT
+     * 广播或任何单帧。广播延迟/乱序/丢失、迟到 SCREEN_OFF 停掉
+     * poll、poll 抛异常后 polling 标志卡 true、STATUS 响应被
+     * sequence/陈旧采样吞掉，任一单点失效后这里都能发现「亮屏
+     * 解锁、有窗口、控制层却没呈现」持续成立并强制重同步。
+     * Handler 回调不持唤醒锁：息屏时 CPU 休眠、回调自然延后到
+     * 亮屏，采样又以 interactive/locked 为门，不会误触发。 */
+    private final ScreenResync.Watchdog controlsWatchdog=new ScreenResync.Watchdog();
+    private long lastFrameAt=-1L;
+    private boolean lastFrameTransitioning,lastFrameInputPending,lastFramePresented;
+    private long watchdogPendingSince=-1L;
+    private final Runnable controlsWatchdogTick=new Runnable(){public void run(){
+        try{watchdogSample();}catch(Throwable error){
+            android.util.Log.e("NativeComplements","CONTROLS_WATCHDOG_FAILED",error);
+        }finally{
+            if(!cleaned)main.postDelayed(this,ScreenResync.Watchdog.INTERVAL_MS);
+        }
+    }};
+    private boolean expectedControlsPresenting(){
+        if("active".equals(backendState)&&(controls==null||!controls.presenting()))return false;
+        for(int taskId:pinnedTasks){
+            WindowControls mini=minis.get(taskId);
+            if(mini==null||!mini.presenting())return false;
+        }
+        return true;
+    }
+    private void watchdogSample(){
+        if(cleaned||controls==null)return;
+        long now=SystemClock.elapsedRealtime();
+        boolean interactive=getSystemService(android.os.PowerManager.class).isInteractive();
+        boolean locked=getSystemService(KeyguardManager.class).isKeyguardLocked();
+        boolean expected="active".equals(backendState)||!pinnedTasks.isEmpty();
+        boolean presenting=expected&&expectedControlsPresenting();
+        boolean frameFresh=lastFrameAt>=0&&now-lastFrameAt<=2000L;
+        boolean suppressed=screenshotVisible||frameFresh&&(systemFocus
+            ||lastFrameTransitioning&&!lastFrameInputPending
+            ||!lastFramePresented&&!lastFrameInputPending);
+        if(!controlsWatchdog.sample(now,cleaned,interactive,locked,expected,presenting,suppressed))return;
+        android.util.Log.i("NativeComplements","CONTROLS_WATCHDOG_TRIGGER missingMs="
+            +controlsWatchdog.missingDuration(now)+" state="+backendState
+            +" activeTask="+activeTask+" pinned="+pinnedTasks+" polling="+polling
+            +" lastFrameAgeMs="+(lastFrameAt<0?-1:now-lastFrameAt)
+            +" systemBlocked="+(screenshotVisible||systemFocus)
+            +" transitioning="+lastFrameTransitioning+" presented="+lastFramePresented);
+        watchdogPendingSince=now;
+        // 重启 poll 链（可能已被迟到 SCREEN_OFF 停掉或异常后卡死），
+        // 清 sequence 门（引擎重连序号重置/乱序帧吞恢复帧），再强制
+        // STATUS 并延迟复查；合法抑制仍由帧处理路径把关，不强行呈现。
+        main.removeCallbacks(poll);polling=false;resumePoll();
+        controls.resetSequence();
+        for(WindowControls c:minis.values())c.resetSequence();
+        Wire.send(this,"STATUS");
+        scheduleResync();
+    }
     private void reloadSettings(){
         if(cleaned)return;
         // 快照刚更新：露出比例等只影响摆位的设置要就地重排，不必等引擎再发一帧。
@@ -291,6 +346,10 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private void receiveFrame(Intent i){
         if(cleaned||controls==null)return;
         backendState=i.getStringExtra("state");
+        lastFrameAt=SystemClock.elapsedRealtime();
+        lastFrameTransitioning=i.getBooleanExtra("transitioning",false);
+        lastFrameInputPending=i.getBooleanExtra("inputPending",false);
+        lastFramePresented=i.getBooleanExtra("presented",false);
         updateOpenWait(i);
         if(i.hasExtra("foreground")){foreground=i.getStringExtra("foreground");keyboard=i.getBooleanExtra("imeVisible",false);systemFocus=i.getBooleanExtra("systemOverlay",false);
             systemOverlayTitle=i.getStringExtra("systemOverlayTitle");
@@ -303,6 +362,11 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         pinnedTasks.clear();
         for(Intent frame:pinnedFrames){int id=frame.getIntExtra("taskId",-1);if(id>0)pinnedTasks.add(id);}
         publish(false);
+        if(watchdogPendingSince>=0&&!"active".equals(backendState)&&pinnedTasks.isEmpty()){
+            android.util.Log.i("NativeComplements","CONTROLS_WATCHDOG_RESOLVED afterMs="
+                +(SystemClock.elapsedRealtime()-watchdogPendingSince)+" state="+backendState);
+            watchdogPendingSince=-1L;
+        }
         boolean interactive=getSystemService(android.os.PowerManager.class).isInteractive();
         boolean locked=getSystemService(KeyguardManager.class).isKeyguardLocked();
         try{if(!ScreenResync.presentingAllowed(interactive,locked)){
@@ -325,6 +389,14 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
                 +" state="+backendState+" frame="+i.getStringExtra("frame")+" pinned="+live.size()
                 +" systemBlocked="+(screenshotVisible||systemFocus)+" event="+i.getStringExtra("event"));
             controlsPresenting=presenting;
+            if(watchdogPendingSince>=0&&expectedControlsPresenting()
+                    &&("active".equals(backendState)||!pinnedTasks.isEmpty())){
+                android.util.Log.i("NativeComplements","CONTROLS_WATCHDOG_RECOVERED afterMs="
+                    +(SystemClock.elapsedRealtime()-watchdogPendingSince)
+                    +" seq="+i.getLongExtra("sequence",0)+" state="+backendState
+                    +" frame="+i.getStringExtra("frame")+" pinned="+live.size());
+                watchdogPendingSince=-1L;
+            }
         }}catch(RuntimeException e){hideControls();android.util.Log.e("NativeComplements","overlay controls failed",e);}
         if(i.getStringExtra("event")!=null&&(i.getStringExtra("event").endsWith("FAILED")||"BLOCKED".equals(i.getStringExtra("event"))))Toast.makeText(this,WindowPolicy.failureMessage(i.getStringExtra("report")),Toast.LENGTH_SHORT).show();
     }
@@ -365,6 +437,8 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         dev.local.sunwindowdemo.features.iconlayers.IconAssets.onReload(iconsReloaded);
         dev.local.sunwindowdemo.features.iconlayers.IconAssets.connect(getApplicationContext());
         loadApps();loadSettings();resumePoll();
+        main.removeCallbacks(controlsWatchdogTick);
+        main.postDelayed(controlsWatchdogTick,ScreenResync.Watchdog.INTERVAL_MS);
     }
     private void loadApps() {
         int generation=++catalogGeneration;
@@ -455,5 +529,5 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }
     @Override public void onConfigurationChanged(Configuration c){cancelOpenWait();refresh();Wire.send(this,"STATUS");}
     @Override public void onLowMemory(){}
-    private void cleanup(){if(cleaned)return;dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded);cancelOpenWait();settingsWorker.shutdownNow();try{getApplicationContext().unregisterComponentCallbacks(this);}catch(RuntimeException ignored){}for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,backendReceiver,screenReceiver,packageReceiver})try{unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(controls!=null){controls.close();}for(WindowControls c:minis.values())c.close();minis.clear();Wire.listen(null);cleaned=true;connected=false;if(live==this)live=null;main.removeCallbacksAndMessages(null);publish(true);if(config!=null)config.prefs.unregisterOnSharedPreferenceChangeListener(prefListener);}
+    private void cleanup(){if(cleaned)return;dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded);cancelOpenWait();settingsWorker.shutdownNow();try{getApplicationContext().unregisterComponentCallbacks(this);}catch(RuntimeException ignored){}for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,backendReceiver,screenReceiver,packageReceiver})try{unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(controls!=null){controls.close();}for(WindowControls c:minis.values())c.close();minis.clear();Wire.listen(null);cleaned=true;connected=false;if(live==this)live=null;main.removeCallbacks(controlsWatchdogTick);main.removeCallbacksAndMessages(null);publish(true);if(config!=null)config.prefs.unregisterOnSharedPreferenceChangeListener(prefListener);}
 }

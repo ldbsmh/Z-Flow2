@@ -695,10 +695,28 @@ final class WindowControls {
     void imeTop(int top){if(imeTop==top)return;imeTop=top;if(!views.isEmpty()&&!transitioning&&!dragging)layout();}
     /** 设置变更后重新摆放把手：露出比例可能变了，不必等引擎再发一帧。 */
     void relayout(){if(!views.isEmpty()&&!transitioning&&!dragging&&!systemBlocked)layout();}
-    /** 手势面是否真在呈现：有可见 view 且未被系统遮挡/转场整体藏起。 */
+    /** 看门狗强制重同步时清 sequence 门：引擎重连后序号可能重置，
+     *  旧序号会把恢复帧全部判成乱序丢弃，控制层永久缺席。 */
+    void resetSequence(){sequence=-1;}
+    /** 手势面是否真在呈现：输入窗已附着、有可见可触摸的 view，
+     *  且未被系统遮挡/转场整体藏起。只看 visibility 会把已摘窗、
+     *  NOT_TOUCHABLE 或零尺寸的残留 view 误报为正常，看门狗就不会
+     *  对账，用户侧表现为手势丢失但诊断说 presenting。 */
     boolean presenting(){
         if(systemBlocked||transitioning&&!inputPending)return false;
-        for(View v:views)if(v.getVisibility()==View.VISIBLE)return true;
+        if(controlsRoot!=null&&(!controlsRoot.isAttachedToWindow()
+                ||controlsRoot.getVisibility()!=View.VISIBLE))return false;
+        for(int i=0;i<views.size();i++){
+            View v=views.get(i);
+            if(v.getVisibility()!=View.VISIBLE||!v.isAttachedToWindow()||v.getAlpha()<=0f)continue;
+            if(controlsRoot==null){
+                WindowManager.LayoutParams p=params.get(i);
+                if((p.flags&WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)!=0)continue;
+                if(p.width<=0||p.height<=0)continue;
+            }else if(v.getLayoutParams()==null
+                    ||v.getLayoutParams().width<=0||v.getLayoutParams().height<=0)continue;
+            return true;
+        }
         return false;
     }
 }

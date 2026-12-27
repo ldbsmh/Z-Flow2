@@ -116,6 +116,13 @@ final class Wire {
             i.putExtra("hostReady",SystemUiHost.live!=null&&SystemUiHost.live.ready());
         }
         Bundle b = new Bundle(); b.putBinder("lease", LEASE); if(listener!=null)b.putBinder("frameChannel",FRAMES); i.putExtras(b);
+        // STATUS 是控制层恢复的命脉，不能只走广播：真机 2026-12-27
+        // 密码解锁后 SCREEN_RESUME 广播帧 7.87 秒才投递到宿主，
+        // 期间 poll 的 STATUS 响应同样排在广播队列里，白条手势
+        // 等约 8 秒才恢复。已有 controlChannel 时直达引擎 binder，
+        // 广播只作 endpoint 未知/已死的兜底。
+        if("STATUS".equals(i.getStringExtra("op"))&&transmit(endpoint,i))return;
+        if("STATUS".equals(i.getStringExtra("op")))endpoint=null;
         context.sendBroadcast(i, null, BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
     static void send(Context c, String op) { send(c, op, PKG, -1, null, false); }
