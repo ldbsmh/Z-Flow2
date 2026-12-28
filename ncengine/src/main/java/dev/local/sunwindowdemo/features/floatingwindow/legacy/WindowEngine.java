@@ -529,13 +529,19 @@ final class WindowEngine {
                 }
             }
             trace.arm(pkg,openGeneration);
-            if(i.hasExtra("shortcutLaunch")||i.getBooleanExtra("explicitWindow",false)){
-                // Notification/shortcut entry (upstream explicitWindow): the
-                // PendingIntent may land on a splash that hops to the real
-                // page. Arm the double-buffered launch chain from the exact
-                // top activity so the hop re-covers instead of flashing out.
-                // The port had dropped this, so notification entry revealed
-                // the splash with no chain and the hop was unmasked.
+            if(WindowPolicy.launchChain(i.hasExtra("shortcutLaunch"),
+                    i.getBooleanExtra("launchDispatched",false),
+                    i.getBooleanExtra("morphEntry",false),
+                    i.getBooleanExtra("mini",false))){
+                // Any dispatched launch into a fresh normal window may land
+                // on a splash that hops to the real page: notification
+                // PendingIntents (upstream explicitWindow) and package opens
+                // alike. Desktop long-press popup opens WPS on its white
+                // splash for about a second; without a chain the cover
+                // revealed the splash, the hop was unmasked, and the window
+                // vanished before the real page appeared. Arm the
+                // double-buffered chain from the exact top activity so the
+                // hop re-covers instead of flashing out.
                 synchronized(lock){
                     s.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());
                     s.launchFlow.target(a.call(s.task,"topRunningActivity"),

@@ -115,6 +115,16 @@ public class WindowPolicyTest {
     }
 
     @Test
+    public void launchChainArmsForDispatchedNormalOpens() {
+        assertTrue("通知 shortcut 入口建链", WindowPolicy.launchChain(true, true, false, false));
+        assertTrue("桌面长按 popup 派发启动建链", WindowPolicy.launchChain(false, true, false, false));
+        assertFalse("未派发启动不建链", WindowPolicy.launchChain(false, false, false, false));
+        assertFalse("morph 原地转换不建链", WindowPolicy.launchChain(false, true, true, false));
+        assertFalse("mini 入场不建链", WindowPolicy.launchChain(false, true, false, true));
+        assertFalse("shortcut morph 不建链", WindowPolicy.launchChain(true, true, true, false));
+    }
+
+    @Test
     public void failureMessageMapping() {
         assertEquals("系统转场尚未结束，请稍后重试",
                 WindowPolicy.failureMessage("等待当前任务转场超时\nphase=wait"));
