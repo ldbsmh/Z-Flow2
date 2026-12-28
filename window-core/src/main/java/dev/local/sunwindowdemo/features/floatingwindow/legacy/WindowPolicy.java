@@ -37,6 +37,17 @@ public final class WindowPolicy {
     public static boolean launchChain(boolean shortcut,boolean dispatched,boolean morph,boolean mini){
         return (shortcut||dispatched)&&!morph&&!mini;
     }
+    /**
+     * A start is a launch-chain hop only when it lands in the exact managed
+     * task for the same uid and package while the chain is still running in
+     * a normal, non-busy window. Source-activity identity is deliberately
+     * not required (see LaunchCoverFlow.hopVerified); cross-app starts fail
+     * the task/package checks and keep their native presentation.
+     */
+    public static boolean chainHop(boolean sameTask,boolean sameUid,boolean samePackage,
+            boolean continuing,boolean normalFrame,boolean busy){
+        return sameTask&&sameUid&&samePackage&&continuing&&normalFrame&&!busy;
+    }
     public static String failureMessage(String report){
         String first=report==null?"":report.split("\n",2)[0];
         if(first.contains("等待当前任务转场")||first.contains("桌面转场尚未结束"))return "系统转场尚未结束，请稍后重试";

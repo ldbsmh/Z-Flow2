@@ -1229,13 +1229,13 @@ final class WindowEngine {
      * it surface unmanaged fullscreen while the splash task session is recycled.
      */
     Object activityStarting(Object source,Object requestActivity,Object started,int flags,int realCallingUid){
-        if(requestActivity==null||started==null||handler==null||lock==null
-            ||(flags&Intent.FLAG_ACTIVITY_CLEAR_TASK)!=0)return null;
+        if(requestActivity==null||started==null||handler==null||lock==null)return null;
+        boolean clearTask=(flags&Intent.FLAG_ACTIVITY_CLEAR_TASK)!=0;
         Session created=null;
         try{synchronized(lock){
             ShareLaunch share=shareLaunch.get();
             if(share!=null&&share.request==requestActivity)
-                return share.nativeFullscreen?null:startShare(requestActivity,started,share);
+                return clearTask||share.nativeFullscreen?null:startShare(requestActivity,started,share);
             // Desktop-icon start into an existing mini session: restore the
             // session synchronously, before the native transition can flash
             // the hidden task surface at default bounds. presentExisting with
@@ -1254,6 +1254,56 @@ final class WindowEngine {
             if(s==null||recovering||s.state().restoring()||s.state().closing()
                 ||s.state().fullTransition()||s.screenSuspended||screenBlocked()
                 ||pendingStart!=null||!"normal".equals(s.state().frame()))return null;
+            // Launch-chain hop inside the exact managed task. Identity is the
+            // task object plus (uid, package) of both records, not the source
+            // activity: a splash helper or a missing source record used to
+            // skip the re-cover, and a CLEAR_TASK hop skipped the whole
+            // observation. The cover also detaches from the task anchor so
+            // the native transition leash cannot hide the placeholder for a
+            // frame or two while it logically stays up. Native system
+            // interactions keep their own presentation and are excluded.
+            if(startedTask==s.task&&!nativeWindowRequest(requestActivity)
+                &&ShareWindow.linkedEligibleIntent((Intent)a.field(requestActivity,"intent"))){
+                long now=SystemClock.elapsedRealtime();
+                boolean chain=WindowPolicy.chainHop(true,
+                    a.integer(requestActivity,"getUid")==s.uid&&a.integer(started,"getUid")==s.uid,
+                    s.pkg.equals(a.field(requestActivity,"packageName"))
+                        &&s.pkg.equals(a.field(started,"packageName")),
+                    s.launchFlow!=null&&s.launchFlow.continuing(now),
+                    "normal".equals(s.state().frame()),
+                    s.state().parked()||s.prioritySuspended||priorityState(s)!=0||s.placement==null);
+                if(chain){
+                    boolean armed=s.launchFlow.armed();
+                    boolean recover=s.launchFlow.hopVerified(started,now);
+                    // Covering but the cover itself is gone (failed/skipped):
+                    // the hop still needs an opaque frame up before transition.
+                    recover|=s.launchFlow.covering()&&s.cover==null;
+                    if(s.cover!=null)try{s.cover.detachFromTaskAnchor();}
+                    catch(Exception error){log.accept("COVER_DETACH_FAILED task="+s.taskId+" "+FrameworkAccess.reason(error));}
+                    log.accept("COVER_CHAIN_HOP task="+s.taskId+" hops="+s.launchFlow.hops()
+                        +" armed="+armed+" recover="+recover+" clearTask="+clearTask
+                        +" sourceMatch="+(source!=null&&a.call(source,"getTask")==s.task));
+                    if(recover)recoverChainCover(s);
+                    if(clearTask)return null;
+                    if(WindowPolicy.ownedLaunch(a.integer(requestActivity,"getUid"),s.uid,
+                        (Integer)a.field(startedTask,"mUserId"),s.userId,
+                        a.call(startedTask,"getDisplayContent")!=null,
+                        a.call(requestActivity,"getDisplayContent")==null
+                            ||a.call(requestActivity,"getDisplayContent")==a.call(startedTask,"getDisplayContent"))){
+                        preserveOwnedTask(s);
+                        return new OwnedStart(s);
+                    }
+                    return null;
+                }
+                if(s.launchFlow!=null&&s.launchFlow.active())
+                    log.accept("COVER_CHAIN_HOP_SKIPPED task="+s.taskId
+                        +" uid="+a.integer(requestActivity,"getUid")+"/"+s.uid
+                        +" pkg="+a.field(requestActivity,"packageName")+"/"+s.pkg
+                        +" continuing="+s.launchFlow.continuing(now)
+                        +" parked="+s.state().parked()+" priority="+s.prioritySuspended
+                        +" clearTask="+clearTask);
+            }
+            if(clearTask)return null;
             boolean forwarding=continuingShare(s,source,requestActivity,realCallingUid);
             if(s.prioritySuspended&&!forwarding){
                 log.accept("LINKED_START_REJECTED task="+s.taskId+" reason=unverified-continuation");return null;
@@ -1272,24 +1322,17 @@ final class WindowEngine {
                 if(top==null||a.integer(top,"getUid")!=s.uid||!s.pkg.equals(a.field(top,"packageName")))return null;
             }
             if(target==s.task){
-                boolean recover=false;
-                if(sourceTask==s.task&&s.launchFlow!=null
-                    &&s.launchFlow.continuing(SystemClock.elapsedRealtime())){
-                    recover=s.launchFlow.hop(source,started,SystemClock.elapsedRealtime());
-                    // Covering but the cover itself is gone (failed/skipped):
-                    // the hop still needs an opaque frame up before transition.
-                    recover|=s.launchFlow.covering()&&s.cover==null;
-                }
+                // Chain hops were handled above; this is an ordinary same-task
+                // start (no live chain, or a native interaction) that only
+                // needs its freeform bounds preserved.
                 if(WindowPolicy.ownedLaunch(a.integer(requestActivity,"getUid"),s.uid,
                     (Integer)a.field(target,"mUserId"),s.userId,
                     a.call(target,"getDisplayContent")!=null,
                     a.call(requestActivity,"getDisplayContent")==null
                         ||a.call(requestActivity,"getDisplayContent")==a.call(target,"getDisplayContent"))){
                     preserveOwnedTask(s);
-                    if(recover)recoverChainCover(s);
                     return new OwnedStart(s);
                 }
-                if(recover)recoverChainCover(s);
                 return null;
             }
             if(source!=null){if(sourceTask!=s.task)return null;}
@@ -2366,9 +2409,13 @@ final class WindowEngine {
         }
         if(s.cover!=null&&s.cover.canRetarget()){
             s.cover.target(visualBounds(s.placement));
+            try{s.cover.detachFromTaskAnchor();}
+            catch(Exception error){log.accept("COVER_DETACH_FAILED task="+s.taskId+" "+FrameworkAccess.reason(error));}
             return;
         }
         beginCover(s,s.placement,s.placement,false,true);
+        if(s.cover!=null)try{s.cover.detachFromTaskAnchor();}
+        catch(Exception error){log.accept("COVER_DETACH_FAILED task="+s.taskId+" "+FrameworkAccess.reason(error));}
         if(s.cover==null){
             if(s.launchFlow!=null)s.launchFlow.finish();
             log.accept("COVER_CHAIN_RECOVER_FAILED task="+s.taskId);

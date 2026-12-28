@@ -104,6 +104,25 @@ public final class LaunchCoverFlow {
             finish();
             return false;
         }
+        return hopInternal(started, now);
+    }
+
+    /**
+     * Hop whose identity the caller verified by exact task object plus
+     * (uid, package) instead of the source activity record. The source
+     * record is not always the chain target: a splash may start the real
+     * page from a helper activity, or the starter may report no source at
+     * all, and rejecting those hops left the native transition unmasked
+     * for a frame or two (WPS long-press open still flashed after the
+     * chain was armed). Exact-task verification is the stronger invariant:
+     * a cross-app start lands in a different task and never reaches here.
+     */
+    public boolean hopVerified(Object started, long now) {
+        if (phase == Phase.FINISHED) return false;
+        return hopInternal(started, now);
+    }
+
+    private boolean hopInternal(Object started, long now) {
         if (phase == Phase.ARMED && (armedExpired(now) || hops >= MAX_HOPS)) {
             finish();
             return false;

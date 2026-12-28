@@ -127,6 +127,17 @@ public class WindowPolicyTest {
     }
 
     @Test
+    public void chainHopRequiresExactTaskUidAndPackage() {
+        assertTrue("同任务同 uid 同包、链运行中", WindowPolicy.chainHop(true, true, true, true, true, false));
+        assertFalse("跨应用跳转落入别的任务", WindowPolicy.chainHop(false, true, true, true, true, false));
+        assertFalse("分身同包不同 uid 不串", WindowPolicy.chainHop(true, false, true, true, true, false));
+        assertFalse("同任务内跨包不算链跳转", WindowPolicy.chainHop(true, true, false, true, true, false));
+        assertFalse("链已结束是普通导航", WindowPolicy.chainHop(true, true, true, false, true, false));
+        assertFalse("mini 形态不走 normal 链恢复", WindowPolicy.chainHop(true, true, true, true, false, false));
+        assertFalse("parked/优先级挂起时不抢呈现", WindowPolicy.chainHop(true, true, true, true, true, true));
+    }
+
+    @Test
     public void failureMessageMapping() {
         assertEquals("系统转场尚未结束，请稍后重试",
                 WindowPolicy.failureMessage("等待当前任务转场超时\nphase=wait"));

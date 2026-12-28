@@ -124,6 +124,33 @@ public class LaunchCoverFlowTest {
     }
 
     @Test
+    public void verifiedHopIgnoresSourceRecordIdentity() {
+        // WPS 长按打开：遮罩占位（239 灰）呈现中 Splash 跳转，窗口消失两帧
+        // 又以同一姿态回来。来源记录不是链目标（helper activity 或无来源）
+        // 时旧 hop() 直接结束链、转场无遮罩；按精确任务验证的 hop 必须继续。
+        LaunchCoverFlow covering = new LaunchCoverFlow(0);
+        Object splash = new Object(), main = new Object();
+        covering.target(splash, 10);
+        assertFalse("覆盖中跳转不重盖，但链继续", covering.hopVerified(main, 300));
+        assertTrue(covering.covering());
+        assertEquals(1, covering.hops());
+        assertFalse(covering.ready(true, 379));
+        assertTrue(covering.ready(true, 460));
+
+        LaunchCoverFlow armed = new LaunchCoverFlow(0);
+        armed.target(splash, 0);
+        armed.reveal(100);
+        assertTrue("已揭示后验证跳转必须同步重盖", armed.hopVerified(main, 400));
+        assertTrue(armed.covering());
+
+        LaunchCoverFlow expired = new LaunchCoverFlow(0);
+        expired.target(splash, 0);
+        expired.reveal(100);
+        assertFalse("armed 过期后验证跳转仍是普通导航", expired.hopVerified(main, 3200));
+        assertFalse(expired.active());
+    }
+
+    @Test
     public void notDrawnNeverReadyButTimeoutRevealsDrawn() {
         LaunchCoverFlow flow = new LaunchCoverFlow(0);
         assertFalse(flow.ready(false, 4000));
