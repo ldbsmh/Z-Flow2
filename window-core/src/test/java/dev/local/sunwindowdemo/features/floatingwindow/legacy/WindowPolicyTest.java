@@ -122,6 +122,8 @@ public class WindowPolicyTest {
         assertFalse("morph 原地转换不建链", WindowPolicy.launchChain(false, true, true, false));
         assertFalse("mini 入场不建链", WindowPolicy.launchChain(false, true, false, true));
         assertFalse("shortcut morph 不建链", WindowPolicy.launchChain(true, true, true, false));
+        assertTrue("shortcut 即使 dispatched 标记丢失仍建链", WindowPolicy.launchChain(true, false, false, false));
+        assertFalse("mini 排除对 shortcut 同样生效", WindowPolicy.launchChain(true, true, false, true));
     }
 
     @Test
