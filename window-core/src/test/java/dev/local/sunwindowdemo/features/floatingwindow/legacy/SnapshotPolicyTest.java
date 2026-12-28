@@ -9,14 +9,25 @@ public class SnapshotPolicyTest {
     private static SnapshotPolicy.Refresh refresh(boolean owned, int mode, boolean animating,
             boolean drawn, int taskW, int taskH, int reportedW, int reportedH,
             int frameW, int frameH) {
+        return refresh(owned, mode, animating, drawn, true, true,
+                taskW, taskH, reportedW, reportedH, frameW, frameH);
+    }
+
+    private static SnapshotPolicy.Refresh refresh(boolean owned, int mode, boolean animating,
+            boolean drawn, boolean taskVisible, boolean windowVisible,
+            int taskW, int taskH, int reportedW, int reportedH,
+            int frameW, int frameH) {
         return new SnapshotPolicy.Refresh(owned, mode, animating, drawn,
+                taskVisible, windowVisible,
                 taskW, taskH, reportedW, reportedH, frameW, frameH);
     }
 
     @Test
     public void captureSuppressedWhileSessionPresent() {
-        assertTrue("小窗/mini/贴边期间禁止捕获", SnapshotPolicy.suppressCapture(true));
-        assertFalse("会话结束、恢复全屏后放行", SnapshotPolicy.suppressCapture(false));
+        assertTrue("小窗/mini/贴边期间禁止捕获", SnapshotPolicy.suppressCapture(true, false));
+        assertTrue("会话结束但历史未释放仍禁止捕获", SnapshotPolicy.suppressCapture(false, true));
+        assertTrue("会话与历史都在禁止捕获", SnapshotPolicy.suppressCapture(true, true));
+        assertFalse("会话结束且历史释放后放行", SnapshotPolicy.suppressCapture(false, false));
     }
 
     @Test
@@ -60,5 +71,13 @@ public class SnapshotPolicyTest {
                 refresh(false, 1, false, false, 1080, 2400, 1080, 2400, 1080, 2400)));
         assertFalse("空 bounds", SnapshotPolicy.backgroundRefreshReady(
                 refresh(false, 1, false, true, 0, 0, 0, 0, 0, 0)));
+        assertFalse("任务不可见时 drawn 是旧标志，不捕获空白帧",
+                SnapshotPolicy.backgroundRefreshReady(
+                        refresh(false, 1, false, true, false, true,
+                                1080, 2400, 1080, 2400, 1080, 2400)));
+        assertFalse("窗口不可见不捕获空白帧",
+                SnapshotPolicy.backgroundRefreshReady(
+                        refresh(false, 1, false, true, true, false,
+                                1080, 2400, 1080, 2400, 1080, 2400)));
     }
 }

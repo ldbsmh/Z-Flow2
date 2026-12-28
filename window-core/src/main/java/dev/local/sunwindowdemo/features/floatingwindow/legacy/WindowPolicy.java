@@ -26,6 +26,17 @@ public final class WindowPolicy {
     }
     public static boolean entryBusy(boolean animating,int relativeRotation){return animating||relativeRotation!=0;}
     public static boolean morphEntry(boolean delegated,boolean focused,boolean visible,int mode){return !delegated&&focused&&visible&&mode==1;}
+    /**
+     * Arm the double-buffered launch chain whenever this open actually
+     * dispatched a launch into a fresh normal window: notification/shortcut
+     * PendingIntents and package opens alike (desktop long-press popup,
+     * sidebar, radial) can land on a splash that hops to the real page.
+     * Morph entry converts an already-visible page in place and mini entry
+     * has no normal-frame hop recovery, so neither arms the chain.
+     */
+    public static boolean launchChain(boolean shortcut,boolean dispatched,boolean morph,boolean mini){
+        return (shortcut||dispatched)&&!morph&&!mini;
+    }
     public static String failureMessage(String report){
         String first=report==null?"":report.split("\n",2)[0];
         if(first.contains("等待当前任务转场")||first.contains("桌面转场尚未结束"))return "系统转场尚未结束，请稍后重试";
