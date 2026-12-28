@@ -115,6 +115,10 @@ final class WindowEngine {
     /** Pixel Launcher：分享/跨应用跳转不作为发起源（扇区已删，排除语义保留给分享门控）。 */
     private static final String LAUNCHER_PACKAGE="com.google.android.apps.nexuslauncher";
     private volatile boolean hideRecents;
+    // 历史轮询 deliberate 捕获放行标记：守卫抑制历史任务的原生捕获，
+    // 但轮询在前台全屏就绪时自己 recordSnapshot 必须放行。同步调用，
+    // Hook 在同一线程拦截，volatile 足够；-1 表示无放行。
+    private volatile int deliberateSnapshotTaskId=-1;
     private long frameSequence;
     private final WindowHistory history=new WindowHistory();
     private final AtomicFile historyFile=new AtomicFile(new java.io.File("/data/system","sunwindow-hidden-tasks.json"));
@@ -2568,26 +2572,30 @@ final class WindowEngine {
                 if(ready)ready=reportedFullscreen&&!frame.isEmpty()
                     &&expected.contains(frame)&&!actual.isEmpty();
                 // 后台关闭（贴边拖到底部）的任务不会聚焦，原来的前台刷新永远等不到；
-                // 客户端已按恢复后的全屏 bounds 重报且已绘制时，允许后台刷新一次，
-                // 否则卡片一直用进入小窗前的旧快照。严格等宽高挡住小窗逻辑画布，
+                // 客户端已按恢复后的全屏 bounds 重报、已绘制且任务与窗口确实可见时，
+                // 允许后台刷新一次，否则卡片一直用进入小窗前的旧快照。不可见时
+                // drawn 只是 resize 前的旧标志、buffer 可能已清空，捕获会把空白帧
+                // 写成白色卡片（真机贴边拖底后多任务整张白），故可见性是硬门。
+                // 严格等宽高挡住小窗逻辑画布，
                 // 横竖屏只是宽高互换，判定不变。不释放历史条目：等前台全屏再刷新一次并释放
                 // （hideRecent 已改可见性驱动，不再靠历史条目隐藏卡片）。
                 else backgroundReady=reportedFullscreen&&SnapshotPolicy.backgroundRefreshReady(
                     new SnapshotPolicy.Refresh(ours,mode,animating,drawn,
+                        a.bool(task,"isVisibleRequested"),a.bool(win,"isVisible"),
                         expected.width(),expected.height(),actual.width(),actual.height(),
                         frame.width(),frame.height()));
             }
             if(!history.observeFullscreen(e.taskId(),ready||backgroundReady,SystemClock.elapsedRealtime()))continue;
             if(!ready){
                 if(history.claimBackgroundSnapshotRefresh(e.taskId())){
-                    try{a.call(a.field(wms,"mTaskSnapshotController"),"recordSnapshot",new Class<?>[]{a.task},task);
+                    try{recordSnapshotDeliberate(task,e.taskId());
                         log.accept("SNAPSHOT_BACKGROUND_REFRESHED task="+e.taskId());}
                     catch(Exception ex){history.releaseBackgroundSnapshotRefresh(e.taskId());
                         log.accept("SNAPSHOT_REFRESH_FAILED task="+e.taskId()+" "+FrameworkAccess.reason(ex));}
                 }
                 continue;
             }
-            try{a.call(a.field(wms,"mTaskSnapshotController"),"recordSnapshot",new Class<?>[]{a.task},task);}
+            try{recordSnapshotDeliberate(task,e.taskId());}
             catch(Exception ex){log.accept("SNAPSHOT_REFRESH_FAILED task="+e.taskId()+" "+FrameworkAccess.reason(ex));}
             if(history.fullscreenReady(e.taskId(),false,true,true,true,false)){
                 history.clearFullscreen(e.taskId());changed=true;log.accept("HISTORY_FULLSCREEN_READY task="+e.taskId());
@@ -2605,19 +2613,34 @@ final class WindowEngine {
         try{synchronized(lock){a.call(a.field(atm,"mTaskChangeNotificationController"),"notifyTaskStackChanged");}}
         catch(Throwable e){log.accept("RECENTS_REFRESH_FAILED "+FrameworkAccess.reason(e));}
     }
+    /** 历史轮询的 deliberate 捕获：绕过自家守卫，同步调用后立即撤销放行。 */
+    private void recordSnapshotDeliberate(Object task,int taskId)throws Exception{
+        deliberateSnapshotTaskId=taskId;
+        try{a.call(a.field(wms,"mTaskSnapshotController"),"recordSnapshot",new Class<?>[]{a.task},task);}
+        finally{if(deliberateSnapshotTaskId==taskId)deliberateSnapshotTaskId=-1;}
+    }
     /**
      * 原生快照捕获守卫（recordSnapshot/createSnapshot Hook 调用）。
      * 会话存续期间任务几何是逻辑画布 + mini scale/crop（贴边时还在屏幕外），
      * 捕获到的快照在任务恢复全屏后会让多任务卡片只显示上半部分。后台关闭
      * 时 moveTaskToBack 先于 bounds 恢复触发捕获，此时 owns() 因 restoring
-     * 返回 false，必须按会话是否存在判断。sessions 是不可变快照列表，
-     * 这里不取 lock，避免在 WM 锁内重入。
+     * 返回 false，必须按会话是否存在判断。会话结束后历史条目释放前同样
+     * 抑制：后台恢复 bounds 后客户端未重绘，捕获会把空白帧写成白色卡片。
+     * sessions 是不可变快照列表、history.get 自带同步，这里不取 lock，
+     * 避免在 WM 锁内重入。
      */
     boolean suppressSnapshotCapture(Object task){
         Session s=sessionFor(task);
-        if(!SnapshotPolicy.suppressCapture(s!=null))return false;
-        log.accept("SNAPSHOT_CAPTURE_SUPPRESSED task="+s.taskId+" frame="+s.state().frame()
-            +" restoring="+s.state().restoring()+" edgeHidden="+s.edgeHidden);
+        int taskId=s!=null?s.taskId:-1;
+        if(taskId<0){
+            try{taskId=(Integer)a.field(task,"mTaskId");}catch(Exception ignored){}
+        }
+        if(taskId>=0&&taskId==deliberateSnapshotTaskId)return false;
+        boolean historyPresent=taskId>=0&&history.get(taskId)!=null;
+        if(!SnapshotPolicy.suppressCapture(s!=null,historyPresent))return false;
+        log.accept("SNAPSHOT_CAPTURE_SUPPRESSED task="+taskId
+            +(s!=null?" frame="+s.state().frame()+" restoring="+s.state().restoring()
+                +" edgeHidden="+s.edgeHidden:" history=true"));
         return true;
     }
     /**
