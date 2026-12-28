@@ -43,7 +43,7 @@ final class TaskCover {
     private int preparedWidth,preparedHeight;
     private int reusedFrames,preparedFrames;
     private float preparedDensity,drawnAlpha;
-    private boolean preparingReveal,gestureHold;
+    private boolean preparingReveal,gestureHold,detachedFromAnchor;
     private long motionAt=-1,gestureAt=-1;
     private float drawnRadius,exitCoverAlpha=1;
     @FunctionalInterface interface Reveal { void prepare() throws Exception; }
@@ -106,6 +106,28 @@ final class TaskCover {
     void ownerAlpha(float alpha){ownerAlpha=alpha;}
     void beforeReveal(Reveal callback){beforeReveal=callback;}
     boolean canRetarget(){return !closed&&!exiting&&fadeAt<0&&mask.holding();}
+    /**
+     * Decouple the cover root from the task surface before a launch-chain
+     * hop transition plays. The root normally sits at relative layer +1 to
+     * the task anchor; when Shell reparents/hides the task surface into its
+     * transition leash, the relative-layer cover is hidden with it for a
+     * frame or two even though the cover logically stayed up (WPS splash
+     * hop: opaque placeholder, two desktop frames, placeholder back at the
+     * identical pose). An absolute layer inside the same parent keeps the
+     * placeholder presented across the transition; system windows live in
+     * other roots and stay above it, and priority suspension still hides
+     * the cover through step(visible=false).
+     */
+    void detachFromTaskAnchor()throws Exception{
+        if(closed||detachedFromAnchor)return;
+        detachedFromAnchor=true;
+        if(root==null||!root.isValid())return;
+        try(SurfaceControl.Transaction tx=new SurfaceControl.Transaction()){
+            tx.setLayer(root,Integer.MAX_VALUE);
+            a.call(tx,"show",new Class<?>[]{SurfaceControl.class},root);
+            tx.apply();
+        }
+    }
     /** Move the existing opaque surfaces to the next task without replaying the splash fade. */
     void handoff(Object nextTask,Object nextParent,RectF bounds,float radius)throws Exception{
         if(!canRetarget())throw new IllegalStateException("cover already revealing");
@@ -149,7 +171,7 @@ final class TaskCover {
     String state(){
         return "closed="+closed+" exiting="+exiting+" holding="+mask.holding()+" fading="+(fadeAt>=0)
             +" alpha="+drawnAlpha+" reusedFrames="+reusedFrames+" preparedFrames="+preparedFrames+" from="+from+" to="+to
-            +" gestureHold="+gestureHold+" rootValid="+(root!=null&&root.isValid())
+            +" gestureHold="+gestureHold+" detached="+detachedFromAnchor+" rootValid="+(root!=null&&root.isValid())
             +" backgroundValid="+(background!=null&&background.isValid())+" iconValid="+(icon!=null&&icon.isValid());
     }
     private boolean continuousDim;
@@ -294,7 +316,8 @@ final class TaskCover {
         SurfaceControl anchor=(SurfaceControl)a.field(task,"mSurfaceControl");
         if(anchor==null||!anchor.isValid()||root==null||!root.isValid()||background==null||!background.isValid()||icon==null||!icon.isValid())throw new IllegalStateException("cover surface detached");
         try(SurfaceControl.Transaction tx=new SurfaceControl.Transaction()){
-            a.call(tx,"setRelativeLayer",new Class<?>[]{SurfaceControl.class,SurfaceControl.class,int.class},root,anchor,1);
+            if(detachedFromAnchor)tx.setLayer(root,Integer.MAX_VALUE);
+            else a.call(tx,"setRelativeLayer",new Class<?>[]{SurfaceControl.class,SurfaceControl.class,int.class},root,anchor,1);
             tx.setLayer(background,0).setLayer(icon,1);
             tx.setPosition(root,x-pb.left,y-pb.top);
             a.call(tx,"setColor",new Class<?>[]{SurfaceControl.class,float[].class},background,color);
